@@ -4,6 +4,8 @@
 //! constants were recovered from `calc1.exe` and its en-US MUI.  This is an
 //! independent implementation in safe Rust.
 
+use std::fmt::Write;
+
 pub const PI: f64 = 3.1415926535897932384626433832795;
 
 /// Recovered display limit: the original shows 16 digits.  For values at or
@@ -147,14 +149,7 @@ pub fn format_scientific(value: f64, _grouping: bool) -> String {
     if value == 0.0 {
         return "0e+0".to_string();
     }
-    let mut s = format!("{value:.15e}");
-    if let Some(e) = s.find('e') {
-        let mut mantissa = s[..e].to_string();
-        trim_fraction(&mut mantissa);
-        let exp: i32 = s[e + 1..].parse().unwrap_or(0);
-        s = format!("{mantissa}e{exp:+}");
-    }
-    s.replace('.', ",").replace('-', "−")
+    localize_number(scientific_plain(value), false)
 }
 
 pub fn format_number(value: f64, grouping: bool) -> String {
@@ -164,37 +159,24 @@ pub fn format_number(value: f64, grouping: bool) -> String {
     if value.is_infinite() {
         return "Overflow".to_string();
     }
-    if value == 0.0 {
-        return "0".to_string();
-    }
+    localize_number(plain(value), grouping)
+}
 
-    let abs = value.abs();
-    let mut text = if abs >= 1.0e16 || abs < 1.0e-16 {
-        let mut s = format!("{value:.15e}");
-        if let Some(e) = s.find('e') {
-            let mut mantissa = s[..e].to_string();
-            trim_fraction(&mut mantissa);
-            let exp: i32 = s[e + 1..].parse().unwrap_or(0);
-            s = format!("{mantissa}e{exp:+}");
-        }
-        s
-    } else {
-        let decimals = if abs >= 1.0 {
-            let int_digits = abs.log10().floor() as i32 + 1;
-            (DISPLAY_DIGITS as i32 - int_digits).max(0) as usize
-        } else {
-            DISPLAY_DIGITS
-        };
-        let mut s = format!("{value:.decimals$}");
-        trim_fraction(&mut s);
-        s
-    };
+// A displayed f64 has at most 16 significant/fractional digits, plus its
+// decimal point, grouping, two signs and a three-digit exponent. Keep room
+// for localization in the same allocation as the initial numeric formatting.
+const NUMBER_CAPACITY: usize = DISPLAY_DIGITS + 16;
 
-    text = text.replace('.', ",");
-    if grouping {
-        text = group_digits(&text);
+fn scientific_plain(value: f64) -> String {
+    let mut text = String::with_capacity(NUMBER_CAPACITY);
+    write!(text, "{value:.15e}").unwrap();
+    if let Some(e) = text.find('e') {
+        let exponent: i32 = text[e + 1..].parse().unwrap_or(0);
+        text.truncate(e);
+        trim_fraction(&mut text);
+        write!(text, "e{exponent:+}").unwrap();
     }
-    text.replace("-", "−")
+    text
 }
 
 fn trim_fraction(s: &mut String) {
@@ -207,55 +189,74 @@ fn trim_fraction(s: &mut String) {
         }
     }
     if s == "-0" {
-        *s = "0".to_string();
+        s.remove(0);
     }
 }
 
-fn group_digits(text: &str) -> String {
-    let negative = text.starts_with('−') || text.starts_with('-');
-    let body = if negative { &text[1..] } else { text };
-    let (mantissa, exponent) = match body.find('e') {
-        Some(pos) => (&body[..pos], Some(&body[pos..])),
-        None => (body, None),
-    };
-    let (int_part, frac_part) = match mantissa.find(',') {
-        Some(pos) => (&mantissa[..pos], Some(&mantissa[pos..])),
-        None => (mantissa, None),
-    };
-    let mut grouped = String::new();
-    let len = int_part.len();
-    for (i, ch) in int_part.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
-            grouped.push(' ');
-        }
-        grouped.push(ch);
+// These strings are short numeric displays. Work backwards so inserted
+// separators cannot move the remaining digit boundaries; reserve once before
+// editing so grouping and Unicode signs reuse the numeric string's storage.
+fn group_ascii_digits(text: &mut String, start: usize, end: usize, width: usize) {
+    let mut position = end;
+    while position > start + width {
+        position -= width;
+        text.insert(position, ' ');
     }
-    if let Some(frac) = frac_part {
-        grouped.push_str(frac);
-    }
-    if let Some(exp) = exponent {
-        grouped.push_str(exp);
-    }
-    if negative {
-        format!("−{grouped}")
+}
+
+fn localize_number(mut text: String, grouping: bool) -> String {
+    let start = if text.starts_with('-') {
+        1
+    } else if text.starts_with('−') {
+        '−'.len_utf8()
     } else {
-        grouped
+        0
+    };
+    let end = text.find(['.', ',', 'e']).unwrap_or(text.len());
+    let group = grouping && end >= start && text[start..end].is_ascii();
+    let separators = if group {
+        (end - start).saturating_sub(1) / 3
+    } else {
+        0
+    };
+    let signs = text.bytes().filter(|&ch| ch == b'-').count();
+    text.reserve(separators + signs * ('−'.len_utf8() - 1));
+    if group {
+        group_ascii_digits(&mut text, start, end, 3);
     }
+    while let Some(dot) = text.find('.') {
+        text.replace_range(dot..dot + 1, ",");
+    }
+    let mut offset = 0;
+    while let Some(relative) = text[offset..].find('-') {
+        let minus = offset + relative;
+        text.replace_range(minus..minus + 1, "−");
+        offset = minus + '−'.len_utf8();
+    }
+    text
 }
 
 pub fn parse_number(text: &str) -> Option<f64> {
-    let cleaned: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| match c {
-            ',' => '.',
-            '−' => '-',
-            _ => c,
-        })
-        .collect();
-    if cleaned.is_empty() || cleaned == "-" {
-        return None;
+    let text = text.trim();
+    if text.is_ascii()
+        && !text
+            .bytes()
+            .any(|ch| matches!(ch, b'\t'..=b'\r' | b' ' | b','))
+    {
+        return text.parse::<f64>().ok();
     }
+    // Normalization only removes bytes or replaces them with a single ASCII
+    // byte, so the input length is sufficient without growing this buffer.
+    let mut cleaned = String::with_capacity(text.len());
+    cleaned.extend(
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| match c {
+                ',' => '.',
+                '−' => '-',
+                _ => c,
+            }),
+    );
     cleaned.parse::<f64>().ok()
 }
 
@@ -297,14 +298,7 @@ fn plain(value: f64) -> String {
     }
     let abs = value.abs();
     if abs >= 1.0e16 || abs < 1.0e-16 {
-        let mut s = format!("{value:.15e}");
-        if let Some(e) = s.find('e') {
-            let mut mantissa = s[..e].to_string();
-            trim_fraction(&mut mantissa);
-            let exp: i32 = s[e + 1..].parse().unwrap_or(0);
-            s = format!("{mantissa}e{exp:+}");
-        }
-        s
+        scientific_plain(value)
     } else {
         let decimals = if abs >= 1.0 {
             let int_digits = abs.log10().floor() as i32 + 1;
@@ -312,7 +306,8 @@ fn plain(value: f64) -> String {
         } else {
             DISPLAY_DIGITS
         };
-        let mut s = format!("{value:.decimals$}");
+        let mut s = String::with_capacity(NUMBER_CAPACITY);
+        write!(s, "{value:.decimals$}").unwrap();
         trim_fraction(&mut s);
         s
     }
@@ -818,15 +813,9 @@ impl StandardEngine {
 }
 
 fn format_entry(entry: &str, grouping: bool) -> String {
-    let mut text = entry.replace('.', ",");
-    if text.contains('e') {
-        text = text.replace('-', "−");
-        return text;
-    }
-    if grouping {
-        text = group_digits(&text);
-    }
-    text.replace('-', "−")
+    let mut text = String::with_capacity(entry.len() + entry.len() / 3 + 4);
+    text.push_str(entry);
+    localize_number(text, grouping && !entry.contains('e'))
 }
 
 struct Evaluation {
@@ -1282,8 +1271,8 @@ impl ProgrammerState {
         // A fixed 16-character cap truncates decimal QWORD input (19 digits)
         // and even binary input (up to 64 bits). Accept a digit only while the
         // resulting value still fits the selected word size.
-        let mut candidate = self.entry.clone();
-        candidate.push(ch.to_ascii_uppercase());
+        let previous_len = self.entry.len();
+        self.entry.push(ch.to_ascii_uppercase());
         // Decimal display is signed, so decimal entry is limited to the
         // positive signed range; hex/octal/binary may use the full bit pattern.
         let max_entry = if self.base == 10 {
@@ -1295,12 +1284,13 @@ impl ProgrammerState {
         } else {
             self.mask()
         };
-        if let Ok(v) = u64::from_str_radix(&candidate, self.base as u32) {
+        if let Ok(v) = u64::from_str_radix(&self.entry, self.base as u32) {
             if v <= max_entry {
-                self.entry = candidate;
                 self.value = v & self.mask();
+                return;
             }
         }
+        self.entry.truncate(previous_len);
     }
 
     pub fn backspace(&mut self) {
@@ -1560,10 +1550,18 @@ impl ProgrammerState {
 }
 
 pub fn format_prog(value: u64, base: u8, word: u8) -> String {
+    let digits = match base {
+        2 => u64::BITS as usize,
+        8 => (u64::BITS as usize).div_ceil(3),
+        16 => (u64::BITS as usize).div_ceil(4),
+        _ => 20,
+    };
+    let width = if matches!(base, 2 | 16) { 4 } else { 3 };
+    let mut text = String::with_capacity(digits + (digits - 1) / width + '−'.len_utf8());
     match base {
-        16 => group_prog(&format!("{value:X}"), 16),
-        8 => group_prog(&format!("{value:o}"), 8),
-        2 => group_prog(&format!("{value:b}"), 2),
+        16 => write!(text, "{value:X}").unwrap(),
+        8 => write!(text, "{value:o}").unwrap(),
+        2 => write!(text, "{value:b}").unwrap(),
         _ => {
             let signed = if word >= 64 {
                 value as i64
@@ -1575,45 +1573,26 @@ pub fn format_prog(value: u64, base: u8, word: u8) -> String {
                     value as i64
                 }
             };
-            let s = signed.to_string();
-            group_signed(&s)
+            write!(text, "{signed}").unwrap();
+            return localize_number(text, true);
         }
     }
+    let end = text.len();
+    group_ascii_digits(&mut text, 0, end, width);
+    text
 }
 
 fn group_prog(text: &str, base: u8) -> String {
     // Decimal and octal are grouped in threes, hex and binary in nibbles.
-    let group = match base {
+    let width = match base {
         10 | 8 => 3,
         _ => 4,
     };
-    let mut out = String::new();
-    let len = text.len();
-    for (i, ch) in text.chars().enumerate() {
-        if i > 0 && (len - i) % group == 0 {
-            out.push(' ');
-        }
-        out.push(ch);
-    }
+    let end = text.len();
+    let mut out = String::with_capacity(end + end.saturating_sub(1) / width);
+    out.push_str(text);
+    group_ascii_digits(&mut out, 0, end, width);
     out
-}
-
-fn group_signed(text: &str) -> String {
-    let negative = text.starts_with('-');
-    let body = if negative { &text[1..] } else { text };
-    let mut out = String::new();
-    let len = body.len();
-    for (i, ch) in body.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
-            out.push(' ');
-        }
-        out.push(ch);
-    }
-    if negative {
-        format!("−{out}")
-    } else {
-        out
-    }
 }
 
 // ---------------------------------------------------------------------------

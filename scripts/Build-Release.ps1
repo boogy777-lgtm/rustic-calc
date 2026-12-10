@@ -175,7 +175,7 @@ try {
     if ($Edition -eq 'Win32') {
         $notes = "Rustic Calc $version for Windows 10/11 x64.`n`nPortable: $($files.Portable). Installer: $($files.Installer) (per-user, no administrator required).`n`nThe portable executable uses the static MSVC CRT configuration. See $($files.Notices) for the locked Windows dependency license and notice inventory. The application is MIT licensed; the bundled MSK catalogue retains Apache-2.0.`n`nBinaries are unsigned; verify $($files.Checksums) and the download origin. These notes make no claim that any test matrix has passed.`n"
     } else {
-        $graphics = if ($Edition -eq 'Slint') { 'Slint/FemtoVG requires a compatible OpenGL renderer. Slint attribution is available in About.' } else { 'GPUI requires a compatible Direct3D 11 device and driver; CLI capture also requires a working Windows compositor.' }
+        $graphics = if ($Edition -eq 'Slint') { 'Slint supports OpenGL through FemtoVG and software rendering when OpenGL is unavailable. Set SLINT_BACKEND=winit-software to select software explicitly. Slint attribution is available in About.' } else { 'GPUI requires a compatible Direct3D 11 device and driver; CLI capture also requires a working Windows compositor.' }
         $notes = "Rustic Calc ($Edition) $version for Windows 10/11 x64.`n`nPortable: $($files.Portable). Installer: $($files.Installer) (per-user, no administrator required).`n`n$graphics`n`nSee $($files.Notices) for the locked Windows dependency license and notice inventory. The application is MIT licensed; the bundled MSK catalogue retains Apache-2.0.`n`nBinaries are unsigned; verify $($files.Checksums) and the download origin. These notes make no claim that any test matrix has passed.`n"
     }
     [IO.File]::WriteAllText(

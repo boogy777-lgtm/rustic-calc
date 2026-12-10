@@ -18,7 +18,7 @@ pub struct Ui<'a> {
     pub scale: f32,
     hot: Option<u64>,
     pressed: Option<u64>,
-    hits: Vec<Hit>,
+    hits: &'a mut Vec<Hit>,
     next_id: u64,
 }
 
@@ -30,7 +30,11 @@ impl<'a> Ui<'a> {
         scale: f32,
         hot: Option<u64>,
         pressed: Option<u64>,
+        hits: &'a mut Vec<Hit>,
     ) -> Self {
+        // The application owns the hit map across paints. Clearing it preserves
+        // capacity while removing targets from the previous mode or layout.
+        hits.clear();
         Self {
             canvas,
             fonts,
@@ -38,7 +42,7 @@ impl<'a> Ui<'a> {
             scale,
             hot,
             pressed,
-            hits: Vec::new(),
+            hits,
             next_id: 1,
         }
     }
@@ -46,10 +50,6 @@ impl<'a> Ui<'a> {
     /// Scales a logical pixel value to the current DPI.
     pub fn s(&self, logical: f32) -> i32 {
         super::dpi::dp_to_px(logical, self.scale)
-    }
-
-    pub fn finish(self) -> Vec<Hit> {
-        self.hits
     }
 
     pub fn id(&mut self) -> u64 {

@@ -1,44 +1,48 @@
-# Working on Rustic Calc with an LLM
+# Repository policy
 
-Read `README.md`, `docs/ARCHITECTURE.md`, `docs/MODULE_SDK.md` and
-`docs/LLM_RULES.md` before changing code. These are project instructions, not an
-OpenCode/Copilot-specific agent configuration.
+## Scope and approval
 
-## Non-negotiable constraints
+- Before code changes, read `README.md`, `docs/ARCHITECTURE.md`,
+  `docs/MODULE_SDK.md` and `docs/LLM_RULES.md`.
+- Preserve other contributors' work; use small patches and regression tests for fixes.
+- Push, publication, tags, release-asset edits and software installation require
+  explicit approval. Reuse approval within its stated scope; do not ask again.
+- Dependency, backend, plugin ABI or platform changes require maintainer approval.
+- New modules: follow `docs/MODULE_SDK.md`; no undocumented parallel framework,
+  assumed stable dynamic plugin SDK or unapproved DLL loading.
+- Blocked constraint: stop the affected operation, report the blocker; never
+  bypass denied permissions.
 
-- Windows x64 is the only released platform. Never label a Windows EXE as a
-  Linux/macOS build. Porting PRs need a real backend and a test matrix.
-- `windows-sys 0.59` is the only direct/runtime Rust dependency. A dependency,
-  backend, plugin ABI or platform expansion requires maintainer approval.
-- Preserve ten existing modes, RU default + EN, System/White/Dark themes,
-  `Ctrl+1..0`, `Ctrl+U/E`, native field editing and CLI screenshot flags.
-- DPI is `dp * dpi / 96`, once. Keep DP and physical PX distinguishable;
-  native Windows measurements/suggested rectangles are already PX.
-- No `target-cpu=native` in distributed builds. No update downloader,
-  telemetry, network calls, shell execution or registry writes in calculators.
-- Registry integration is confined to the opt-in per-user installer/command
-  helper. Never replace System32 files, change HKLM or rewrite persistent PATH.
-- No original executables, resource dumps, decompiled code, credentials,
-  proprietary captures, private paths or local investigation ledgers in Git.
-- Do not overwrite/revert another contributor's work. Do not push, publish,
-  create tags, edit release assets or install software without explicit approval.
+## Boundaries
 
-## Module boundaries
+| Scope | Contract |
+| --- | --- |
+| `crates/calc-app` | Dependency-free numerical logic and sessions; no UI, Win32, filesystem, network or system clock. Adapters supply dates. |
+| Win32 dependencies | Local `rustic-calc-app` + `windows-sys 0.59` only. |
+| `editions/slint`, `editions/gpui` | Separate manifests/lockfiles; preserve reviewed dependency sets enforced by `tools/check_project.py`. |
+| `src/platform/` | Native API boundary; HWND/message/control/resource lifetimes. |
+| `src/ui/` | Reusable rendering, DPI, geometry, palettes and semantic controls. |
+| `src/views/` | Composition and input→action/state wiring through safe platform helpers; no unsafe blocks or direct OS calls in production views. |
+| `src/app.rs`, `src/main.rs`, edition adapters | Coordination/registration; domain algorithms stay in `crates/calc-app`. |
+| Visible strings / shared geometry | `crates/calc-app/src/i18n.rs` and its submodules / `src/ui/metrics.rs`. |
 
-- `engine.rs`: pure numerical/state logic. No UI, Win32, filesystem or network.
-- `units.rs`: conversion/date/worksheet logic; the existing `today()` bridge is
-  the only current platform dependency. Do not add more without extracting it.
-- `platform/`: native API boundary, HWND/message/control/resource lifetimes.
-- `ui/`: reusable rendering, DPI, geometry, palettes and semantic controls.
-- `views/`: composition and input→action/state wiring, through safe platform
-  helpers. Do not introduce unsafe blocks or direct OS calls in production views.
-- `app.rs`/`main.rs`: coordination/registration, not new domain algorithms.
-- Visible strings belong in `i18n.rs`; shared geometry in `ui/metrics.rs`.
+## Invariants
 
-For a new module follow `docs/MODULE_SDK.md`; do not create an undocumented
-parallel framework. There is no stable dynamic plugin SDK or DLL loading.
+- Release platform: Windows x64. No Linux/macOS claims from Windows EXEs or
+  core-only tests; porting requires a real backend and test matrix.
+- Preserve all eleven modes including WGS84→MSK, RU default + EN,
+  System/White/Dark, `Ctrl+1..0`, `Ctrl+U/E`, `Ctrl+G`, native field editing and
+  CLI screenshot flags.
+- DPI: `dp * dpi / 96`, once. Keep DP and physical PX distinct; native Windows
+  measurements/suggested rectangles are already PX.
+- Calculators: no update downloader, telemetry, network calls, shell execution
+  or registry writes. Distributed builds: no `target-cpu=native`.
+- Registry integration: opt-in per-user installer/command helper only; no
+  System32 replacement, HKLM changes or persistent PATH rewrites.
+- Git: no original executables, resource dumps, decompiled code, credentials,
+  proprietary captures, private paths or local investigation ledgers.
 
-## Required evidence
+## Proof
 
 ```text
 cargo fmt --check
@@ -47,11 +51,16 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-For command/installer changes run the isolated PowerShell tests. For UI changes
-capture affected modes in both themes/locales, test native focus/editing and keep
-the DPI matrix 72/96/120/144/168/192/240/288/384. A hidden/synthetic test is not a
-physical multi-monitor test: report the distinction. Do not invent test counts,
-platform support, binary sizes, checksums or release success.
-
-Use small patches; add regression tests with each fix. If a constraint cannot be
-met, stop at that boundary and explain the blocker rather than bypassing it.
+- Shared-code/edition changes: require Windows CI for all three editions;
+  root Cargo commands exclude the Slint/GPUI workspaces.
+- Command/installer changes: isolated PowerShell tests; follow
+  `scripts/README.md` and `docs/RELEASING.md`.
+- UI changes: capture affected modes in RU/EN and light/dark; test native
+  focus/editing and DPI 72/96/120/144/168/192/240/288/384.
+- Allocation changes: follow `docs/PERFORMANCE.md`; run
+  `cargo test -p rustic-calc-app --locked --test allocations -- --nocapture`.
+  Preserve arithmetic, rounding, input and draft semantics; report measured
+  operations/units, not inferred total-memory or latency gains.
+- Report actual commands/results and blocked checks. Distinguish core tests,
+  hidden/synthetic UI tests, physical multi-monitor tests and completed CI/release
+  publication. Never invent test counts, platform support, sizes or checksums.

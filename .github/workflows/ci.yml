@@ -90,8 +90,12 @@ jobs:
 
   editions:
     name: Windows x64 / Three editions
-    if: (github.event_name == 'workflow_dispatch' && inputs.build_editions) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name != 'workflow_dispatch' || inputs.build_editions
     runs-on: windows-2025
+    env:
+      # Hosted Windows runners do not provide the OpenGL driver FemtoVG needs.
+      # Exercise the shipped Slint software renderer, including installed EXEs.
+      SLINT_BACKEND: winit-software
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -126,6 +130,17 @@ jobs:
             dist/editions/THIRD-PARTY-NOTICES-Slint.txt
             dist/editions/THIRD-PARTY-NOTICES-GPUI.txt
           if-no-files-found: error
+
+      - name: Edition UI evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-editions-ui-evidence
+          path: |
+            dist/editions*/ui/**/*.png
+            dist/editions*/ui/**/*.error
+          if-no-files-found: warn
+          retention-days: 14
 
   release:
     name: Publish immutable GitHub release

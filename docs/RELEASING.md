@@ -62,11 +62,17 @@ separate AppIds, directories and shortcuts. The CMD task stays Win32-only.
 binary and export its matching `THIRD-PARTY-NOTICES-<Edition>.txt`. Packaging
 refuses to replace existing artifacts unless explicitly asked with `-Overwrite`.
 The tag workflow, not the local edition script, controls publication.
-The manually dispatched CI job accepts `build_editions: true` and runs the
+The three-edition CI gate runs for pull requests and pushes to `main`, as well
+as release tags. Manual dispatch accepts `build_editions: true`. It runs the
 side-by-side installer test on a disposable runner if all three builds pass.
-Slint/FemtoVG needs a compatible OpenGL renderer; GPUI needs a compatible
-Direct3D 11 device and driver. GPUI screenshots capture the app window only
-and fail when the compositor cannot return a usable frame. They never copy
+Slint includes FemtoVG and the software renderer. It can fall back to software
+when OpenGL is unavailable; `SLINT_BACKEND=winit-software` selects it explicitly.
+The hosted Windows job selects this renderer for both portable and installed
+smoke tests, since its display driver does not provide OpenGL 2.0. All 66
+screenshots per edition remain required, and CI retains partial UI evidence
+even when a build fails. This gate does not validate accelerated OpenGL rendering.
+GPUI needs a compatible Direct3D 11 device and driver. Its screenshots capture
+the app window only and fail when the compositor cannot return a usable frame. They never copy
 pixels from the surrounding desktop.
 Before publishing, review the generated notice bundles against the locked
 normal/build dependency graphs, exception provenance and applicable license
