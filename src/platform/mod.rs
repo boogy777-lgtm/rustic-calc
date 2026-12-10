@@ -1,6 +1,8 @@
 mod controls;
 mod menu;
+mod text;
 pub use controls::{install_combo_paint, install_edit_paint, set_control_palette};
+pub(crate) use text::with_utf16;
 pub mod png;
 pub use menu::{close_all as close_menus, install_class as install_menu_class};
 pub use menu::{root_is_open, show_menu, take_dismiss_click, MenuItem, MenuStyle};
@@ -107,18 +109,17 @@ pub fn text_width(hwnd: HWND, font: HFONT, text: &str) -> i32 {
     if text.is_empty() || font.is_null() {
         return 0;
     }
-    let wide: Vec<u16> = text.encode_utf16().collect();
     let hdc = unsafe { GetDC(hwnd) };
     if hdc.is_null() {
         return 0;
     }
     let mut size: SIZE = unsafe { std::mem::zeroed() };
-    unsafe {
+    with_utf16(text, |wide| unsafe {
         let old = SelectObject(hdc, font);
         GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut size);
         SelectObject(hdc, old);
         ReleaseDC(hwnd, hdc);
-    }
+    });
     size.cx
 }
 
@@ -136,14 +137,13 @@ pub fn draw_text(hdc: HDC, rect: &mut RECT, text: &str, font: HFONT, color: u32,
     if text.is_empty() {
         return;
     }
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    unsafe {
+    with_utf16(text, |wide| unsafe {
         let old = SelectObject(hdc, font);
         SetBkMode(hdc, TRANSPARENT as i32);
         SetTextColor(hdc, color);
         DrawTextW(hdc, wide.as_ptr(), wide.len() as i32, rect, flags);
         SelectObject(hdc, old);
-    }
+    });
 }
 
 pub fn draw_line(hdc: HDC, x1: i32, y1: i32, x2: i32, y2: i32, color: u32) {

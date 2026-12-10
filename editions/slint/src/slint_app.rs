@@ -347,7 +347,7 @@ impl AppState {
 
     fn fields(&self) -> Vec<FieldSpec> {
         let t = self.text();
-        match self.mode {
+        let mut fields = match self.mode {
             Mode::Standard => Vec::new(),
             Mode::Scientific => vec![field(
                 ID_ANGLE,
@@ -407,7 +407,16 @@ impl AppState {
             Mode::DateCalculation => self.date_fields(),
             Mode::Worksheet(_) => self.worksheet_fields(),
             Mode::Coordinates => self.coordinate_fields(),
-        }
+        };
+        self.for_each_result(|id, value| {
+            if let Some(field) = fields
+                .iter_mut()
+                .find(|field| field.id == id && field.kind == 2)
+            {
+                field.value = value.into();
+            }
+        });
+        fields
     }
 
     fn unit_fields(&self) -> Vec<FieldSpec> {
@@ -473,29 +482,7 @@ impl AppState {
             ),
         ];
 
-        if let Some(result) = self.unit.dcs_loop_result() {
-            let (resistance, power, standard, current, wattage) = match result {
-                Ok(result) => (
-                    units::format_resistance(result.resistance, self.grouping),
-                    format!("{} W", engine::format_number(result.power, self.grouping)),
-                    units::format_resistance(result.standard_resistance, self.grouping),
-                    format!(
-                        "{} mA",
-                        engine::format_number(result.actual_current_ma, self.grouping)
-                    ),
-                    format!(
-                        "{} W",
-                        engine::format_number(result.recommended_wattage, false)
-                    ),
-                ),
-                Err(_) => (
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
+        if category.id == units::CategoryId::DcsSignals {
             fields.extend([
                 field(-2, t.dcs_loop_title, "", 2, Vec::new(), 0, -1),
                 field(
@@ -516,27 +503,19 @@ impl AppState {
                     0,
                     -1,
                 ),
-                field(ID_LOOP_RESULT_BASE, "R", resistance, 2, Vec::new(), 0, -1),
-                field(ID_LOOP_RESULT_BASE + 1, "P", power, 2, Vec::new(), 0, -1),
-                field(
-                    ID_LOOP_RESULT_BASE + 2,
-                    "E24",
-                    standard,
-                    2,
-                    Vec::new(),
-                    0,
-                    -1,
-                ),
+                field(ID_LOOP_RESULT_BASE, "R", "", 2, Vec::new(), 0, -1),
+                field(ID_LOOP_RESULT_BASE + 1, "P", "", 2, Vec::new(), 0, -1),
+                field(ID_LOOP_RESULT_BASE + 2, "E24", "", 2, Vec::new(), 0, -1),
                 field(
                     ID_LOOP_RESULT_BASE + 3,
                     t.dcs_loop_current,
-                    current,
+                    "",
                     2,
                     Vec::new(),
                     0,
                     -1,
                 ),
-                field(ID_LOOP_RESULT_BASE + 4, "P", wattage, 2, Vec::new(), 0, -1),
+                field(ID_LOOP_RESULT_BASE + 4, "P", "", 2, Vec::new(), 0, -1),
             ]);
         }
         fields
@@ -617,33 +596,12 @@ impl AppState {
 
         match self.date.mode() {
             DateMode::Difference => {
-                let (parts, days) = match self.date.result() {
-                    Some(Ok(DateOutcome::Difference {
-                        years,
-                        months,
-                        weeks,
-                        days,
-                        total_days,
-                    })) => (
-                        i18n::date_parts(self.lang, years, months, weeks, days),
-                        format!("{total_days} {}", t.days_suffix),
-                    ),
-                    _ => (String::new(), String::new()),
-                };
                 fields.extend([
-                    field(
-                        ID_DATE_RESULT_BASE,
-                        t.diff_ymwd,
-                        parts,
-                        2,
-                        Vec::new(),
-                        0,
-                        -1,
-                    ),
+                    field(ID_DATE_RESULT_BASE, t.diff_ymwd, "", 2, Vec::new(), 0, -1),
                     field(
                         ID_DATE_RESULT_BASE + 1,
                         t.diff_days,
-                        days,
+                        "",
                         2,
                         Vec::new(),
                         0,
@@ -652,14 +610,10 @@ impl AppState {
                 ]);
             }
             DateMode::Shift => {
-                let value = match self.date.result() {
-                    Some(Ok(DateOutcome::Shifted(date))) => units::format_date(date),
-                    _ => String::new(),
-                };
                 fields.push(field(
                     ID_DATE_RESULT_BASE,
                     t.result_date,
-                    value,
+                    "",
                     2,
                     Vec::new(),
                     0,
@@ -713,11 +667,10 @@ impl AppState {
                 }),
         );
         fields.push(field(0, t.calculate, "", 5, Vec::new(), 0, ID_CALCULATE));
-        let result = session.formatted_result(self.grouping).unwrap_or_default();
         fields.push(field(
             ID_WORKSHEET_RESULT,
             session.target().label(self.lang),
-            result,
+            "",
             2,
             Vec::new(),
             0,
@@ -769,31 +722,6 @@ impl AppState {
                 .map(|index| index + 1)
                 .unwrap_or(0),
         };
-        let output = self
-            .coordinates
-            .result()
-            .and_then(|result| result.as_ref().ok());
-        let northing = output
-            .map(|point| engine::format_number(point.northing_m, self.grouping))
-            .unwrap_or_default();
-        let easting = output
-            .map(|point| engine::format_number(point.easting_m, self.grouping))
-            .unwrap_or_default();
-        let note = if let Some(template) = self.coordinates.selected_template() {
-            let status = if self.coordinates.definition().trim() == template.definition {
-                text.original
-            } else {
-                text.modified
-            };
-            format!("{}: {} · {status}", text.source, template.id.as_str())
-        } else if self.coordinates.templates().is_empty()
-            && self.coordinates.definition().is_empty()
-        {
-            text.no_templates.to_owned()
-        } else {
-            text.custom_status.to_owned()
-        };
-
         vec![
             field(
                 ID_COORD_REGION,
@@ -851,27 +779,128 @@ impl AppState {
             ),
             field(0, self.text().calculate, "", 5, Vec::new(), 0, ID_CALCULATE),
             field(1, text.reset, "", 5, Vec::new(), 0, ID_COORD_RESET),
-            field(
-                ID_COORD_NORTHING,
-                text.northing,
-                northing,
-                2,
-                Vec::new(),
-                0,
-                -1,
-            ),
-            field(
-                ID_COORD_EASTING,
-                text.easting,
-                easting,
-                2,
-                Vec::new(),
-                0,
-                -1,
-            ),
-            field(ID_COORD_SOURCE, text.accuracy, note, 2, Vec::new(), 0, -1),
+            field(ID_COORD_NORTHING, text.northing, "", 2, Vec::new(), 0, -1),
+            field(ID_COORD_EASTING, text.easting, "", 2, Vec::new(), 0, -1),
+            field(ID_COORD_SOURCE, text.accuracy, "", 2, Vec::new(), 0, -1),
             field(2, text.info, "", 5, Vec::new(), 0, ID_COORD_INFO),
         ]
+    }
+
+    /// Visit only computed values. Input edits must not reconstruct dropdown
+    /// options, translated labels or the models backing native editors.
+    fn for_each_result(&self, mut update: impl FnMut(i32, String)) {
+        match self.mode {
+            Mode::UnitConversion => {
+                let Some(result) = self.unit.dcs_loop_result() else {
+                    return;
+                };
+                let values = match result {
+                    Ok(result) => [
+                        units::format_resistance(result.resistance, self.grouping),
+                        format!("{} W", engine::format_number(result.power, self.grouping)),
+                        units::format_resistance(result.standard_resistance, self.grouping),
+                        format!(
+                            "{} mA",
+                            engine::format_number(result.actual_current_ma, self.grouping)
+                        ),
+                        format!(
+                            "{} W",
+                            engine::format_number(result.recommended_wattage, false)
+                        ),
+                    ],
+                    Err(_) => std::array::from_fn(|_| String::new()),
+                };
+                for (index, value) in values.into_iter().enumerate() {
+                    update(ID_LOOP_RESULT_BASE + index as i32, value);
+                }
+            }
+            Mode::DateCalculation => match self.date.mode() {
+                DateMode::Difference => {
+                    let (parts, days) = match self.date.result() {
+                        Some(Ok(DateOutcome::Difference {
+                            years,
+                            months,
+                            weeks,
+                            days,
+                            total_days,
+                        })) => (
+                            i18n::date_parts(self.lang, years, months, weeks, days),
+                            format!("{total_days} {}", self.text().days_suffix),
+                        ),
+                        _ => (String::new(), String::new()),
+                    };
+                    update(ID_DATE_RESULT_BASE, parts);
+                    update(ID_DATE_RESULT_BASE + 1, days);
+                }
+                DateMode::Shift => {
+                    let value = match self.date.result() {
+                        Some(Ok(DateOutcome::Shifted(date))) => units::format_date(date),
+                        _ => String::new(),
+                    };
+                    update(ID_DATE_RESULT_BASE, value);
+                }
+            },
+            Mode::Worksheet(_) => {
+                if let Some(session) = self.worksheet() {
+                    update(
+                        ID_WORKSHEET_RESULT,
+                        session.formatted_result(self.grouping).unwrap_or_default(),
+                    );
+                }
+            }
+            Mode::Coordinates if !self.show_coordinate_help => {
+                let output = self
+                    .coordinates
+                    .result()
+                    .and_then(|result| result.as_ref().ok());
+                update(
+                    ID_COORD_NORTHING,
+                    output
+                        .map(|point| engine::format_number(point.northing_m, self.grouping))
+                        .unwrap_or_default(),
+                );
+                update(
+                    ID_COORD_EASTING,
+                    output
+                        .map(|point| engine::format_number(point.easting_m, self.grouping))
+                        .unwrap_or_default(),
+                );
+                let text = i18n::coordinates::text(self.lang);
+                let note = if let Some(template) = self.coordinates.selected_template() {
+                    let status = if self.coordinates.definition().trim() == template.definition {
+                        text.original
+                    } else {
+                        text.modified
+                    };
+                    format!("{}: {} · {status}", text.source, template.id.as_str())
+                } else if self.coordinates.definition().is_empty()
+                    && self.coordinates.templates().is_empty()
+                {
+                    text.no_templates.to_owned()
+                } else {
+                    text.custom_status.to_owned()
+                };
+                update(ID_COORD_SOURCE, note);
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_result_fields(&self) {
+        self.for_each_result(|id, value| {
+            for row in 0..self.field_model.row_count() {
+                let Some(mut current) = self.field_model.row_data(row) else {
+                    continue;
+                };
+                if current.id == id && current.kind == 2 {
+                    if current.value.as_str() != value.as_str() {
+                        current.value = value.into();
+                        self.field_model.set_row_data(row, current);
+                    }
+                    break;
+                }
+            }
+        });
     }
 
     fn result_text(&self) -> String {
@@ -1058,7 +1087,7 @@ impl AppState {
             MODES
                 .iter()
                 .copied()
-                .map(|mode| mode_title(mode, self.lang).to_owned()),
+                .map(|mode| mode_title(mode, self.lang)),
         ));
         ui.set_mode_index(
             MODES
@@ -1066,16 +1095,9 @@ impl AppState {
                 .position(|mode| *mode == self.mode)
                 .unwrap_or(0) as i32,
         );
-        ui.set_language_options(string_model(vec![
-            t.lang_russian.to_owned(),
-            t.lang_english.to_owned(),
-        ]));
+        ui.set_language_options(string_model([t.lang_russian, t.lang_english]));
         ui.set_language_index(if self.lang == Lang::En { 1 } else { 0 });
-        ui.set_theme_options(string_model(vec![
-            t.theme_system.to_owned(),
-            t.theme_white.to_owned(),
-            t.theme_dark.to_owned(),
-        ]));
+        ui.set_theme_options(string_model([t.theme_system, t.theme_white, t.theme_dark]));
         ui.set_theme_index(theme_index(self.theme));
         ui.set_section_title(SharedString::from(mode_title(self.mode, self.lang)));
         ui.set_expression(SharedString::from(self.expression()));
@@ -1083,10 +1105,10 @@ impl AppState {
         let (status, is_error) = self.status();
         ui.set_status_text(SharedString::from(status));
         ui.set_status_error(is_error);
-        ui.set_fields(ModelRc::new(self.field_model.clone()));
-        ui.set_keys(ModelRc::new(self.key_model.clone()));
-        ui.set_secondary_keys(ModelRc::new(self.secondary_key_model.clone()));
-        ui.set_bit_keys(ModelRc::new(self.bit_model.clone()));
+        ui.set_fields(ModelRc::from(self.field_model.clone()));
+        ui.set_keys(ModelRc::from(self.key_model.clone()));
+        ui.set_secondary_keys(ModelRc::from(self.secondary_key_model.clone()));
+        ui.set_bit_keys(ModelRc::from(self.bit_model.clone()));
         ui.set_grouping(self.grouping);
         ui.set_show_history(self.show_history);
         ui.set_history_text(SharedString::from(self.history_text()));
@@ -1129,22 +1151,7 @@ impl AppState {
     /// Update result rows in place after edits so LineEdit/TextEdit models are
     /// not rebuilt on every keystroke and retain their caret and selection.
     fn refresh_derived(&self, ui: &AppWindow) {
-        let fresh = self.fields();
-        for row in 0..self.field_model.row_count() {
-            let Some(mut current) = self.field_model.row_data(row) else {
-                continue;
-            };
-            if current.kind != 2 {
-                continue;
-            }
-            if let Some(updated) = fresh
-                .iter()
-                .find(|field| field.id == current.id && field.kind == current.kind)
-            {
-                current.value = updated.value.clone();
-                self.field_model.set_row_data(row, current);
-            }
-        }
+        self.refresh_result_fields();
         ui.set_display(SharedString::from(self.result_text()));
         ui.set_expression(SharedString::from(self.expression()));
         let (status, is_error) = self.status();
@@ -1385,13 +1392,16 @@ fn field(
     }
 }
 
-fn string_model(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(
-        items
-            .into_iter()
-            .map(SharedString::from)
-            .collect::<Vec<_>>(),
-    ))
+fn string_model<S: AsRef<str>>(items: impl IntoIterator<Item = S>) -> ModelRc<SharedString> {
+    let items = items
+        .into_iter()
+        .map(|item| SharedString::from(item.as_ref()))
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        ModelRc::default()
+    } else {
+        ModelRc::new(VecModel::from(items))
+    }
 }
 
 fn primary_key_specs(mode: Mode, text: &Text) -> Vec<KeySpec> {
@@ -1704,5 +1714,114 @@ mod tests {
         assert_eq!(state.date.text(DateField::To), "15.03.2024");
         state.lang = Lang::Ru;
         assert!(state.fields().iter().any(|field| field.label == "В"));
+    }
+
+    #[test]
+    fn derived_edits_preserve_editor_values_and_dropdown_models() {
+        for lang in [Lang::Ru, Lang::En] {
+            let mut state = state();
+            state.lang = lang;
+            state.mode = Mode::Coordinates;
+            state.set_field_text(ID_COORD_LATITUDE, "55.7558".into());
+            state.set_field_text(ID_COORD_LONGITUDE, "37.6173".into());
+            state.calculate();
+            let before = state.fields();
+            assert!(!before
+                .iter()
+                .find(|field| field.id == ID_COORD_NORTHING)
+                .unwrap()
+                .value
+                .is_empty());
+            state.field_model.set_vec(before.clone());
+
+            state.set_field_text(ID_COORD_LATITUDE, "55,".into());
+            let definition = format!("{} +x_0=1", state.coordinates.definition());
+            state.set_field_text(ID_COORD_DEFINITION, definition.clone());
+            state.refresh_result_fields();
+            let expected = state.fields();
+            for (row, old) in before.iter().enumerate() {
+                let current = state.field_model.row_data(row).unwrap();
+                assert_eq!(current.id, old.id);
+                assert_eq!(current.label, old.label);
+                assert_eq!(current.options, old.options);
+                if current.kind == 2 {
+                    assert_eq!(current.value, expected[row].value);
+                } else {
+                    // The editor owns its current text/caret. A derived refresh
+                    // must not write a replacement editor row into the model.
+                    assert_eq!(current.value, old.value);
+                }
+            }
+            assert_eq!(
+                state.coordinates.text(CoordinateInputField::Latitude),
+                "55,"
+            );
+            assert_eq!(state.coordinates.definition(), definition);
+            let northing = (0..state.field_model.row_count())
+                .filter_map(|row| state.field_model.row_data(row))
+                .find(|field| field.id == ID_COORD_NORTHING)
+                .unwrap();
+            assert!(northing.value.is_empty());
+            let source = (0..state.field_model.row_count())
+                .filter_map(|row| state.field_model.row_data(row))
+                .find(|field| field.id == ID_COORD_SOURCE)
+                .unwrap();
+            assert!(source
+                .value
+                .contains(i18n::coordinates::text(lang).modified));
+        }
+    }
+
+    #[test]
+    fn derived_results_match_full_refresh_after_valid_and_invalid_edits() {
+        for lang in [Lang::Ru, Lang::En] {
+            for (mode, input, valid) in [
+                (Mode::UnitConversion, ID_LOOP_VOLTAGE, "12"),
+                (Mode::DateCalculation, ID_TO, "07.03.2024"),
+                (
+                    Mode::Worksheet(WorksheetKind::Mortgage),
+                    ID_WORKSHEET_FIELD_BASE,
+                    "200000",
+                ),
+                (
+                    Mode::Worksheet(WorksheetKind::VehicleLease),
+                    ID_WORKSHEET_FIELD_BASE,
+                    "20000",
+                ),
+                (
+                    Mode::Worksheet(WorksheetKind::FuelMpg),
+                    ID_WORKSHEET_FIELD_BASE,
+                    "300",
+                ),
+                (
+                    Mode::Worksheet(WorksheetKind::FuelL100),
+                    ID_WORKSHEET_FIELD_BASE,
+                    "300",
+                ),
+            ] {
+                let mut state = state();
+                state.lang = lang;
+                state.mode = mode;
+                if mode == Mode::UnitConversion {
+                    state.unit.select_category(CategoryId::DcsSignals).unwrap();
+                }
+                state.field_model.set_vec(state.fields());
+                for value in [valid, "invalid", ""] {
+                    state.set_field_text(input, value.into());
+                    state.calculate();
+                    state.refresh_result_fields();
+                    for (row, expected) in state.fields().iter().enumerate() {
+                        if expected.kind == 2 {
+                            assert_eq!(
+                                state.field_model.row_data(row).unwrap().value,
+                                expected.value,
+                                "{mode:?}, {lang:?}, input={value:?}, field={}",
+                                expected.id
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -2,6 +2,8 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 
+use crate::platform::with_utf16;
+
 use super::color::{blue, green, red, Color};
 use super::geometry::{Rect, TextAlign};
 
@@ -139,32 +141,33 @@ impl Canvas {
         if text.is_empty() {
             return;
         }
-        let wide: Vec<u16> = text.encode_utf16().collect();
         let mut r = rect.to_win();
         let flags = DT_NOPREFIX | DT_VCENTER | DT_SINGLELINE | align.flags();
-        unsafe {
+        with_utf16(text, |wide| unsafe {
             let old = self.select_font(font);
             SetBkMode(self.mem, TRANSPARENT as i32);
             SetTextColor(self.mem, color);
             DrawTextW(self.mem, wide.as_ptr(), wide.len() as i32, &mut r, flags);
             SelectObject(self.mem, old);
-        }
+        });
     }
 
     pub fn measure(&self, text: &str, font: HFONT) -> i32 {
-        let wide: Vec<u16> = text.encode_utf16().collect();
         let mut size: SIZE = unsafe { std::mem::zeroed() };
-        unsafe {
+        with_utf16(text, |wide| unsafe {
             let old = self.select_font(font);
             GetTextExtentPoint32W(self.mem, wide.as_ptr(), wide.len() as i32, &mut size);
             SelectObject(self.mem, old);
-        }
+        });
         size.cx
     }
 
     /// Visible bounds relative to the text's baseline, excluding font leading.
     pub fn ink_bounds(&self, text: &str, font: HFONT) -> Option<Rect> {
-        let wide: Vec<u16> = text.encode_utf16().collect();
+        with_utf16(text, |wide| self.ink_bounds_utf16(wide, font))
+    }
+
+    fn ink_bounds_utf16(&self, wide: &[u16], font: HFONT) -> Option<Rect> {
         let unit = FIXED { fract: 0, value: 1 };
         let zero = FIXED { fract: 0, value: 0 };
         let transform = MAT2 {
@@ -237,8 +240,10 @@ impl Canvas {
         if text.is_empty() {
             return;
         }
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        if let Some(ink) = self.ink_bounds(text, font) {
+        let drawn = with_utf16(text, |wide| {
+            let Some(ink) = self.ink_bounds_utf16(wide, font) else {
+                return false;
+            };
             let line = line_ink.unwrap_or(ink);
             unsafe {
                 let old_font = self.select_font(font);
@@ -259,10 +264,12 @@ impl Canvas {
                 );
                 SetTextAlign(self.mem, old_align);
                 SelectObject(self.mem, old_font);
-                return;
             }
+            true
+        });
+        if !drawn {
+            self.text(rect, text, font, color, TextAlign::Center);
         }
-        self.text(rect, text, font, color, TextAlign::Center);
     }
 }
 

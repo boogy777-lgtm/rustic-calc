@@ -539,6 +539,75 @@ mod menu_fit_tests {
     };
 
     #[test]
+    fn paints_reuse_hit_storage_and_remove_targets_from_the_previous_mode() {
+        use super::App;
+        use crate::{
+            actions::Action, engine::Mode, i18n::Lang, platform::WindowHandler,
+            ui::palette::ThemeMode,
+        };
+        use windows_sys::Win32::{
+            Foundation::HWND,
+            Graphics::Gdi::{GetDC, ReleaseDC, HDC},
+            UI::WindowsAndMessaging::*,
+        };
+        struct PaintWindow(HWND, HDC);
+        impl Drop for PaintWindow {
+            fn drop(&mut self) {
+                unsafe {
+                    ReleaseDC(self.0, self.1);
+                    DestroyWindow(self.0);
+                }
+            }
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                windows_sys::w!("Calc1 hit storage regression"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                640,
+                480,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let window = PaintWindow(hwnd, unsafe { GetDC(hwnd) });
+        assert!(!window.1.is_null());
+        let mut app = App::new(Mode::Programmer, None, Lang::Ru, ThemeMode::White);
+        app.on_created(hwnd, 96);
+        app.on_paint(window.1);
+        assert!(app
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, Action::ProgBit(_))));
+        let storage = app.hits.as_ptr();
+        let capacity = app.hits.capacity();
+        let count = app.hits.len();
+
+        app.on_paint(window.1);
+        assert_eq!(app.hits.as_ptr(), storage);
+        assert_eq!(app.hits.capacity(), capacity);
+        assert_eq!(app.hits.len(), count);
+
+        app.switch_mode(Mode::Standard);
+        app.on_paint(window.1);
+        assert_eq!(app.hits.as_ptr(), storage);
+        assert_eq!(app.hits.capacity(), capacity);
+        assert!(!app.hits.is_empty());
+        assert!(app.hits.len() < count);
+        assert!(!app
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, Action::ProgBit(_))));
+        app.on_destroy();
+    }
+
+    #[test]
     fn native_date_edits_survive_dpi_round_trip_without_size_accumulation() {
         use super::App;
         use crate::{
@@ -755,11 +824,10 @@ impl WindowHandler for App {
             pressed,
             ..
         } = self;
-        let mut ui = Ui::new(&mut canvas, fonts, palette, scale, *hot, *pressed);
+        let mut ui = Ui::new(&mut canvas, fonts, palette, scale, *hot, *pressed, hits);
         if let Some(view) = manager.active_mut() {
             view.paint(&mut ui, shared);
         }
-        *hits = ui.finish();
         canvas.present();
     }
 
