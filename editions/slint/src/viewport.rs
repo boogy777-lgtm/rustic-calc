@@ -17,7 +17,7 @@ fn native(size: PhysicalSize) -> winit::dpi::PhysicalSize<u32> {
     winit::dpi::PhysicalSize::new(size.width, size.height)
 }
 
-pub fn install(ui: &AppWindow) {
+pub fn install(ui: &AppWindow, mut on_ready: Option<Box<dyn FnOnce()>>) {
     use winit::event::WindowEvent as Event;
 
     let weak = ui.as_weak();
@@ -32,6 +32,15 @@ pub fn install(ui: &AppWindow) {
             return EventResult::Propagate;
         };
         let next = ui.get_compact();
+        // A resize may complete synchronously or in a later event. Queue the
+        // snapshot only after Slint has the target size on a redraw.
+        let mut capture_if_ready = |logical| {
+            if on_ready.is_some() && window.size() == pixels(logical, window.scale_factor()) {
+                if let Some(ready) = on_ready.take() {
+                    slint::Timer::single_shot(std::time::Duration::ZERO, ready);
+                }
+            }
+        };
         let (scale_factor, writer) = match event {
             // At creation Slint supplies the monitor scale, including its
             // SLINT_SCALE_FACTOR override. Never reapply the curve on a mode switch.
@@ -43,6 +52,10 @@ pub fn install(ui: &AppWindow) {
                     current
                 };
                 (scale, None)
+            }
+            Event::RedrawRequested => {
+                capture_if_ready(logical);
+                return EventResult::Propagate;
             }
             Event::ScaleFactorChanged {
                 scale_factor,
@@ -76,8 +89,15 @@ pub fn install(ui: &AppWindow) {
                 if writer.request_inner_size(native(client)).is_err() {
                     window.set_size(client);
                 }
-            } else if client != window.size() {
-                window.set_size(client);
+            } else {
+                if client != window.size() {
+                    window.set_size(client);
+                    if client != window.size() {
+                        let _ = window.with_winit_window(|w| w.request_redraw());
+                        return EventResult::PreventDefault;
+                    }
+                }
+                capture_if_ready(logical);
             }
         }
         if matches!(event, Event::ScaleFactorChanged { .. }) {

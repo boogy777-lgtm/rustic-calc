@@ -1164,7 +1164,6 @@ impl AppState {
 
 pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
-    crate::viewport::install(&ui);
     let state = Rc::new(RefCell::new(AppState::new(&options)));
     {
         let mut state = state.borrow_mut();
@@ -1340,10 +1339,10 @@ pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
 
     let screenshot_result = Rc::new(RefCell::new(None));
     let screenshot_requested = options.screenshot.is_some();
-    if let Some(path) = options.screenshot {
+    let on_ready = options.screenshot.map(|path| {
         let weak = ui.as_weak();
         let capture = screenshot_result.clone();
-        slint::Timer::single_shot(Duration::from_millis(700), move || {
+        Box::new(move || {
             let result = weak
                 .upgrade()
                 .ok_or_else(|| "Slint window closed before screenshot".to_owned())
@@ -1360,6 +1359,12 @@ pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
                         .map_err(|error| error.to_string())
                 });
             *capture.borrow_mut() = Some(result);
+            let _ = slint::quit_event_loop();
+        }) as Box<dyn FnOnce()>
+    });
+    crate::viewport::install(&ui, on_ready);
+    if screenshot_requested {
+        slint::Timer::single_shot(Duration::from_secs(10), || {
             let _ = slint::quit_event_loop();
         });
     }
