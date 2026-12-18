@@ -13,6 +13,8 @@ Scientific and programmer modes share a 604-pixel client width at 100%.
 Switching between them keeps the width, even after you widen the window.
 When changing between compact and wide modes, the keypad moves with the
 right edge. The slide follows the Windows animation setting.
+The [equals key](docs/ARCHITECTURE.md#win32-presentation-contract)
+turns pale orange on hover and deep orange while pressed.
 
 ![Scientific mode, dark theme](docs/images/scientific-dark.png)
 
@@ -20,7 +22,7 @@ right edge. The slide follows the Windows animation setting.
 
 Download [RusticCalc-Compare.html](docs/RusticCalc-Compare.html) using
 **Download raw file** and open it locally in a modern browser. This offline
-[reference build](https://github.com/boogy777-lgtm/rustic-calc/actions/runs/50238309087)
+[reference build](https://github.com/boogy777-lgtm/rustic-calc/actions/runs/50279672084)
 contains 264 Windows captures. Choose a mode, language and theme, then compare
 all editions side by side or drag the divider over Win32 and one other edition.
 Each successful four-edition CI build provides a fresh **RusticCalc-Compare**
