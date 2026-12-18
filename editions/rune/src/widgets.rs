@@ -1,5 +1,5 @@
 //! Native Rune elements styled from the same semantic controls as Win32.
-use super::{State, classic, color, metrics::*, palette};
+use super::{Mode, State, classic, color, metrics::*, palette};
 use rune::{Color, El, TextStyle, col, el, text, tok::Family};
 use rustic_calc_app::actions::KeyStyle;
 
@@ -8,6 +8,7 @@ pub(super) struct Ui {
     pub palette: &'static palette::Palette,
     pub width: f32,
     pub height: f32,
+    pub slide_from: Option<Mode>,
     pub menu_height: f32,
     pub scale: f32,
 }
@@ -77,11 +78,24 @@ impl Ui {
             );
         }
         if enabled {
+            let hot = classic::key_face(p, style, true, false, true, primary);
+            let down = classic::key_face(p, style, true, true, false, primary);
             button = button
                 .focusable(true)
                 .focus_ring(1.0, 1.0, Self::color(p.control_focus_border))
-                .hover_fill(Self::color(p.key_hover))
-                .press_fill(Self::color(p.key_pressed));
+                .hover_fill(Self::color(hot.fill))
+                .press_fill(Self::color(down.fill));
+            if style == KeyStyle::Equals {
+                // Rune translates the cap while retaining the resting hit rectangle.
+                button = button
+                    .hover_tracks_bounds()
+                    .hover_border(Self::color(hot.border))
+                    .press_border(Self::color(down.border))
+                    .press_color(Self::color(down.text))
+                    .press_offset(0.0, down.offset_y)
+                    .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+                    .press_motion(rune::Anim::INSTANT, rune::Anim::INSTANT);
+            }
         }
         button.child(
             text(label)

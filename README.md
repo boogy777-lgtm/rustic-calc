@@ -9,6 +9,11 @@ key positions, fonts, colors and control states are shared. Each toolkit
 draws its own widgets and handles text entry and focus.
 The app is MIT licensed and has a Russian and English UI.
 
+Scientific and programmer modes share a 604-pixel client width at 100%.
+Switching between them keeps the width, even after you widen the window.
+When changing between compact and wide modes, the keypad moves with the
+right edge. The slide follows the Windows animation setting.
+
 ![Scientific mode, dark theme](docs/images/scientific-dark.png)
 
 ### Compare the four interfaces

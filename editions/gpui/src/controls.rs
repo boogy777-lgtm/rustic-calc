@@ -57,19 +57,29 @@ pub(super) fn classic_button(
         .text_color(tint(face.text))
         .text_size(dp(font as f32))
         .when_some(face.gloss, |button, gloss| {
-            button.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(dp(GLOSS_H))
-                    .rounded(dp(RADIUS_GLOSS))
-                    .bg(tint(gloss))
-                    .group_hover("classic-button", |s| s.invisible()),
-            )
+            let shine = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(dp(GLOSS_H))
+                .rounded(dp(RADIUS_GLOSS))
+                .bg(tint(gloss))
+                .group_hover("classic-button", |s| s.invisible());
+            if style == KeyStyle::Equals {
+                // Keep the bevel down even if a held pointer leaves the key.
+                button.child(
+                    shine
+                        .id("gloss")
+                        .group_active("classic-button", |s| s.invisible()),
+                )
+            } else {
+                button.child(shine)
+            }
         })
-        .when(enabled, |button| button.hover(|s| s.bg(tint(hot.fill))))
+        .when(enabled, |button| {
+            button.hover(|s| s.bg(tint(hot.fill)).border_color(tint(hot.border)))
+        })
         .child(label)
 }
 
@@ -107,7 +117,12 @@ fn keypad(
             .when(active, |s| s.bg(tint(pressed.fill)))
             .when(key.enabled, |button| {
                 button
-                    .active(|s| s.bg(tint(pressed.fill)))
+                    .active(|s| {
+                        // Centering halves the top inset. Only the label moves.
+                        s.bg(tint(pressed.fill))
+                            .border_color(tint(pressed.border))
+                            .pt(dp(2. * pressed.offset_y))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.apply(action);
                         cx.notify();
@@ -365,6 +380,99 @@ impl GpuiCalc {
             ))
     }
 
+    fn scientific_controls(&self, p: &'static Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.lang.text();
+        let session = &self.arithmetic[arithmetic_index(Mode::Scientific).unwrap()];
+        let angles = classic::angles(t)
+            .map(|(mode, label)| (label, Action::SetAngle(mode), session.angle == mode));
+        div()
+            .flex()
+            .flex_col()
+            .gap(dp(GAP_TIGHT))
+            .child(selector("angle", None, &angles, p, cx))
+            .child(keypad(
+                "scientific",
+                actions::scientific_keys(),
+                KEYPAD_COLS,
+                SCIENTIFIC_ROWS,
+                session.inv,
+                p,
+                cx,
+            ))
+    }
+
+    fn calculator_keys(
+        &self,
+        width: f32,
+        p: &'static Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let keys = if self.mode == Mode::Programmer {
+            self.program_controls(p, cx)
+        } else {
+            let mut row = div().flex().justify_center().gap(dp(COLUMN_GAP));
+            if self.mode == Mode::Scientific {
+                row = row.child(self.scientific_controls(p, cx));
+            } else if let Some(slide) = self.slide {
+                // Mask the outgoing functions during collapse. Standard keys
+                // are already live, including the decimal point.
+                let outgoing = match slide.from {
+                    Mode::Scientific => Some((self.scientific_controls(p, cx), COLUMN_GAP)),
+                    // A–F border the digit keys within the same eight-column grid.
+                    Mode::Programmer => {
+                        Some((self.program_controls(p, cx).w(dp(WIDE_CONTENT_W)), KEY_GAP))
+                    }
+                    _ => None,
+                };
+                if let Some((extra, gap)) = outgoing {
+                    row = row.gap(dp(gap)).child(
+                        div()
+                            .relative()
+                            .w(dp(WIDE_CONTENT_W - KEYPAD_W - gap))
+                            .overflow_hidden()
+                            .child(extra)
+                            .child(div().absolute().top_0().left_0().size_full().occlude()),
+                    );
+                }
+            }
+            row.child(keypad(
+                "standard",
+                actions::standard_keys(),
+                KEYPAD_COLS,
+                KEYPAD_ROWS,
+                false,
+                p,
+                cx,
+            ))
+        };
+        let Some(slide) = self.slide else {
+            return keys;
+        };
+        let compact = classic::client_size(
+            Mode::Standard,
+            content_scale::physical_scale(window.scale_factor()),
+        )
+        .0;
+        let inset = (classic::slide::keypad_right_inset(width + 2. * MARGIN, compact) - MARGIN)
+            .min((width - KEYPAD_W) / 2.);
+        let wide = |mode| matches!(mode, Mode::Scientific | Mode::Programmer);
+        let row_width = if wide(self.mode) || wide(slide.from) {
+            WIDE_CONTENT_W
+        } else {
+            KEYPAD_W
+        };
+        // Only the readout stretches. Reveal fixed-size columns from
+        // the left while the numeric keypad travels with the right edge.
+        div()
+            .relative()
+            .mx(dp(inset))
+            .h(dp(KEYPAD_H))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(keys.absolute().right_0().w(dp(row_width)))
+    }
+
     pub(super) fn render_calculator(
         &self,
         width: f32,
@@ -373,6 +481,7 @@ impl GpuiCalc {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let column = div().flex().flex_col().w_full().gap(dp(GAP));
+        let keys = self.calculator_keys(width, p, window, cx);
         if self.mode == Mode::Programmer {
             let prog = &self.programmer.state;
             return column
@@ -387,32 +496,10 @@ impl GpuiCalc {
                     window,
                 ))
                 .child(self.bit_panel(p, cx))
-                .child(self.program_controls(p, cx));
+                .child(keys);
         }
         let index = arithmetic_index(self.mode).expect("arithmetic mode has a session");
         let session = &self.arithmetic[index];
-        let mut keys = div().flex().justify_center().gap(dp(COLUMN_GAP));
-        if self.mode == Mode::Scientific {
-            let t = self.lang.text();
-            let angles = classic::angles(t)
-                .map(|(mode, label)| (label, Action::SetAngle(mode), session.angle == mode));
-            keys = keys.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(dp(GAP_TIGHT))
-                    .child(selector("angle", None, &angles, p, cx))
-                    .child(keypad(
-                        "scientific",
-                        actions::scientific_keys(),
-                        KEYPAD_COLS,
-                        SCIENTIFIC_ROWS,
-                        session.inv,
-                        p,
-                        cx,
-                    )),
-            );
-        }
         column
             .child(display(
                 self.result_text(),
@@ -424,15 +511,7 @@ impl GpuiCalc {
                 p,
                 window,
             ))
-            .child(keys.child(keypad(
-                "standard",
-                actions::standard_keys(),
-                KEYPAD_COLS,
-                KEYPAD_ROWS,
-                false,
-                p,
-                cx,
-            )))
+            .child(keys)
     }
 
     pub(super) fn render_sidebar(

@@ -7,7 +7,7 @@
 compile_error!("Rustic Calc GPUI is currently supported only on Windows x64.");
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
@@ -68,6 +68,67 @@ fn preferred_size(mode: Mode, monitor: f32) -> gpui::Size<Pixels> {
     size(px(width * zoom), px(height * zoom))
 }
 
+// GPUI posts SetWindowPos asynchronously on Windows. Track the one size in
+// flight so a user resize can take over and a reversal starts at visible bounds.
+#[derive(Clone, Copy)]
+struct ModeSlide {
+    curve: classic::slide::WidthSlide,
+    from: Mode,
+    target: gpui::Size<Pixels>,
+    requested: gpui::Size<Pixels>,
+}
+
+impl ModeSlide {
+    fn start(
+        previous: Option<Self>,
+        from: Mode,
+        viewport: gpui::Size<Pixels>,
+        target: gpui::Size<Pixels>,
+        now: Instant,
+    ) -> Option<Self> {
+        if let Some(slide) = previous
+            && slide.target.width == target.width
+        {
+            // Switching between the two wide modes changes just the height.
+            return Some(Self { target, ..slide });
+        }
+        Some(Self {
+            curve: classic::slide::WidthSlide::new(
+                viewport.width.into(),
+                target.width.into(),
+                now,
+            )?,
+            from,
+            target,
+            requested: previous.map_or(viewport, |slide| slide.requested),
+        })
+    }
+
+    fn acknowledged(self, viewport: gpui::Size<Pixels>, monitor: f32) -> bool {
+        ((viewport.width - self.requested.width) * monitor).abs() <= px(1.)
+            && ((viewport.height - self.requested.height) * monitor).abs() <= px(1.)
+    }
+
+    fn sample(self, now: Instant) -> (gpui::Size<Pixels>, bool) {
+        let (width, done) = self.curve.sample(now);
+        (size(px(width), self.target.height), done)
+    }
+
+    fn frame(&mut self, window: &mut Window) -> bool {
+        let (next, done) = self.sample(Instant::now());
+        if next != self.requested
+            && (done || self.acknowledged(window.viewport_size(), window.scale_factor()))
+        {
+            self.requested = next;
+            window.resize(next);
+        }
+        // Also repaint once after the final request. Rounding can make the
+        // last native resize a no-op, leaving scroll and hit areas clipped.
+        window.request_animation_frame();
+        done
+    }
+}
+
 // A fresh window should follow the menu measured on the destination display.
 // Preserve extra room added by the user when moving a resized window.
 fn rescaled_client(
@@ -100,16 +161,28 @@ fn track_dpi(window: &mut Window, cx: &mut Context<GpuiCalc>) {
         let next = window.scale_factor();
         let resizable = !window.is_maximized() && !window.is_fullscreen();
         if next != monitor {
-            client = rescaled_client(view.mode, client, monitor, next);
+            client = if view.slide.take().is_some() {
+                preferred_size(view.mode, next)
+            } else {
+                rescaled_client(view.mode, client, monitor, next)
+            };
             monitor = next;
             window.set_rem_size(px(BASE_REM * content_scale::logical_scale(monitor)));
             if resizable {
                 window.resize(client);
             }
             cx.notify();
-        } else if resizable {
+        } else if !resizable {
+            view.slide = None;
+        } else {
             let viewport = window.viewport_size();
-            if viewport.width > px(0.) && viewport.height > px(0.) {
+            if viewport.width > px(0.) && viewport.height > px(0.) && viewport != client {
+                if view
+                    .slide
+                    .is_some_and(|s| !s.acknowledged(viewport, monitor))
+                {
+                    view.slide = None;
+                }
                 client = viewport;
             }
         }
@@ -169,6 +242,8 @@ enum InputTarget {
 
 struct GpuiCalc {
     mode: Mode,
+    slide: Option<ModeSlide>,
+    screenshot: bool,
     lang: Lang,
     theme: ThemeMode,
     grouping: bool,
@@ -197,6 +272,8 @@ impl GpuiCalc {
     fn new(options: LaunchOptions, cx: &mut Context<Self>) -> Self {
         Self {
             mode: options.mode,
+            slide: None,
+            screenshot: options.screenshot.is_some(),
             lang: options.lang,
             theme: options.theme,
             grouping: classic::DEFAULT_GROUPING,
@@ -232,12 +309,22 @@ impl GpuiCalc {
         self.form_ui = Default::default();
         self.show_history = classic::DEFAULT_HISTORY;
         let monitor = window.scale_factor();
-        let target = preferred_size(mode, monitor);
-        if target != preferred_size(self.mode, monitor)
-            && !window.is_maximized()
-            && !window.is_fullscreen()
-        {
-            window.resize(target);
+        let mut target = preferred_size(mode, monitor);
+        let current = preferred_size(self.mode, monitor);
+        if target != current && !window.is_maximized() && !window.is_fullscreen() {
+            let viewport = window.viewport_size();
+            let height_only = target.width == current.width && self.slide.is_none();
+            if height_only {
+                target.width = viewport.width.max(target.width);
+            }
+            self.slide = if !self.screenshot && !height_only && classic::animations_enabled() {
+                ModeSlide::start(self.slide, self.mode, viewport, target, Instant::now())
+            } else {
+                None
+            };
+            if self.slide.is_none() {
+                window.resize(target);
+            }
         }
         if let Some(target) = self.focused_input {
             self.marked_ranges[input_index(target)] = None;
@@ -919,13 +1006,24 @@ fn sync_titlebar(theme: ThemeMode, window: &mut Window) {
 
 impl Render for GpuiCalc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let finished = self.slide.as_mut().is_some_and(|s| s.frame(window));
         let p = palette::resolve(self.theme, system_dark(window));
         let scale = content_scale::physical_scale(window.scale_factor());
         let menu_h = classic::menu_height(scale);
         let (w, h) = classic::client_size(self.mode, scale);
         let viewport = window.viewport_size();
         let unit = dp(1.).to_pixels(window.rem_size());
-        let width = (viewport.width / unit).max(w - 1.) - 2. * metrics::MARGIN;
+        let sliding_keys = self.slide.is_some()
+            && matches!(
+                self.mode,
+                Mode::Standard | Mode::Scientific | Mode::Programmer
+            );
+        let min_width = if sliding_keys {
+            metrics::KEYPAD_W + 2. * metrics::MARGIN
+        } else {
+            w - 1.
+        };
+        let width = (viewport.width / unit).max(min_width) - 2. * metrics::MARGIN;
         let body = match self.mode {
             Mode::DateCalculation => self.render_date(p, window, cx),
             Mode::UnitConversion => self.render_unit(p, window, cx),
@@ -938,7 +1036,8 @@ impl Render for GpuiCalc {
         };
         let content = div()
             .size_full()
-            .min_w(dp(w - 1.))
+            .min_w(dp(min_width))
+            .when(self.slide.is_some() && !sliding_keys, |s| s.w(dp(w)))
             .min_h(dp(h - menu_h - 1.))
             .p(dp(metrics::MARGIN))
             .flex()
@@ -977,7 +1076,8 @@ impl Render for GpuiCalc {
                     .id("calculator-content-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_scroll()
+                    .when(self.slide.is_some(), |s| s.overflow_hidden())
+                    .when(self.slide.is_none(), |s| s.overflow_scroll())
                     .child(content),
             );
         if self.history_visible() {
@@ -985,6 +1085,9 @@ impl Render for GpuiCalc {
         }
         if let Some(menu) = self.menu {
             root = root.child(self.menu_overlay(menu, menu_h, p, window, cx));
+        }
+        if finished {
+            self.slide = None;
         }
         root
     }
@@ -1195,6 +1298,45 @@ fn finish_screenshot_error(path: &str, error: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_slide_keeps_its_deadline_on_a_height_change_and_reverses_at_visible_width() {
+        let start = Instant::now();
+        let middle = start + classic::slide::DURATION / 2;
+        let end = start + classic::slide::DURATION;
+        for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
+            let monitor = dpi as f32 / 96.;
+            let compact = preferred_size(Mode::Standard, monitor);
+            let scientific = preferred_size(Mode::Scientific, monitor);
+            let programmer = preferred_size(Mode::Programmer, monitor);
+            assert_eq!(scientific.width, programmer.width);
+            assert!(
+                ModeSlide::start(None, Mode::Scientific, scientific, programmer, start).is_none()
+            );
+            let open = ModeSlide::start(None, Mode::Standard, compact, scientific, start).unwrap();
+            let (visible, _) = open.sample(middle);
+            assert!(compact.width < visible.width && visible.width < scientific.width);
+            let switch =
+                ModeSlide::start(Some(open), Mode::Scientific, visible, programmer, middle)
+                    .unwrap();
+            assert_eq!(
+                switch.sample(middle),
+                (size(visible.width, programmer.height), false)
+            );
+            assert_eq!(switch.sample(end), (programmer, true));
+
+            let back =
+                ModeSlide::start(Some(switch), Mode::Programmer, visible, compact, middle).unwrap();
+            assert_eq!(back.sample(middle), (visible, false));
+            assert_eq!(
+                back.sample(middle + classic::slide::DURATION),
+                (compact, true)
+            );
+            let rounded = size(compact.width + px(0.5 / monitor), compact.height);
+            assert!(open.acknowledged(rounded, monitor));
+            assert!(!open.acknowledged(size(compact.width, compact.height + px(8.)), monitor));
+        }
+    }
 
     #[test]
     fn content_and_window_use_one_dpi_correction_in_every_mode() {

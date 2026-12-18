@@ -4,17 +4,22 @@ use crate::i18n::Lang;
 use crate::platform::{self, WindowHandler};
 #[cfg(test)]
 use crate::ui::classic::menu_required_width;
+use crate::ui::classic::slide::{WidthSlide, FRAME_INTERVAL};
 use crate::ui::classic::{self, Command};
 use crate::ui::palette::{self, Palette, ThemeMode};
 use crate::ui::{metrics, Canvas, Fonts, Hit, Rect, Ui};
 use crate::views::{Shared, ViewManager};
 use rustic_calc_app::startup::mode_shortcut;
+use std::time::Instant;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{
     DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC,
 };
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+const SCREENSHOT_TIMER: usize = 1;
+const WIDTH_TIMER: usize = 2;
 
 pub struct App {
     hwnd: HWND,
@@ -30,6 +35,7 @@ pub struct App {
     last_menu: Option<usize>,
     menu_hits: Vec<Rect>,
     mode: Mode,
+    width_slide: Option<(WidthSlide, Mode)>,
     screenshot: Option<String>,
     palette: &'static Palette,
     system_dark: bool,
@@ -60,6 +66,7 @@ impl App {
             last_menu: None,
             menu_hits: Vec::new(),
             mode,
+            width_slide: None,
             screenshot,
             palette,
             system_dark,
@@ -74,6 +81,11 @@ impl App {
     pub fn preferred_client_size(&self, mode: Mode) -> (i32, i32) {
         let (w, h) = classic::client_size(mode, crate::ui::DpiScale::new(self.dpi).factor());
         (w as i32, h as i32)
+    }
+
+    fn preferred_size_px(&self) -> (i32, i32) {
+        let (w, h) = self.preferred_client_size(self.mode);
+        (platform::scale(w, self.dpi), platform::scale(h, self.dpi))
     }
 
     fn draw_menu_bar(&mut self, canvas: &mut Canvas, width: i32) {
@@ -233,17 +245,80 @@ impl App {
         if self.manager.active_mode() == Some(mode) {
             return;
         }
-        // Set the mode before resizing: WM_GETMINMAXINFO consults it, so a
-        // wide→compact switch must lower the minimum first.
+        let animate = self.screenshot.is_none()
+            && platform::can_slide_width(self.hwnd)
+            && classic::animations_enabled();
+        self.activate_mode(mode, animate.then(Instant::now));
+    }
+
+    fn activate_mode(&mut self, mode: Mode, start: Option<Instant>) {
+        let previous = self.mode;
+        let keep_width = matches!(
+            (previous, mode),
+            (Mode::Scientific, Mode::Programmer) | (Mode::Programmer, Mode::Scientific)
+        );
         self.mode = mode;
         self.shared.show_history = false;
-        let (w, h) = self.preferred_client_size(mode);
-        platform::set_client_size(self.hwnd, w, h, self.dpi);
+        let (preferred, h) = self.preferred_size_px();
+        let current = platform::client_size(self.hwnd).0;
+        // A wide-to-wide change only adjusts height. Keep a custom width or
+        // let the ongoing slide reach its destination on the original clock.
+        let w = if keep_width {
+            self.shared.client.w.max(preferred)
+        } else {
+            preferred
+        };
+        if !keep_width || start.is_none() {
+            self.stop_slide();
+            // Retarget from the last presented physical width, even on a reversal.
+            self.width_slide = start
+                .and_then(|now| WidthSlide::new(current as f32, w as f32, now))
+                .filter(|_| {
+                    platform::set_timer(self.hwnd, WIDTH_TIMER, FRAME_INTERVAL.as_millis() as u32)
+                })
+                .map(|slide| (slide, previous));
+        }
+        let initial = if self.width_slide.is_some() {
+            current
+        } else {
+            w
+        };
+        platform::set_client_size_px(self.hwnd, initial, h, self.dpi);
         self.shared.client = client_rect(self.hwnd, self.menu_bar_height());
+        // Lay out native child controls once at the destination size.
+        if self.width_slide.is_some() {
+            self.shared.client.w = w;
+        }
         self.manager.activate(mode, &mut self.shared);
+        self.hits.clear();
         self.hot = None;
         self.pressed = None;
         platform::invalidate(self.hwnd);
+    }
+
+    fn stop_slide(&mut self) {
+        if self.width_slide.take().is_some() {
+            platform::kill_timer(self.hwnd, WIDTH_TIMER);
+            self.shared.slide_width = None;
+        }
+    }
+
+    fn advance_slide(&mut self, now: Instant) {
+        let Some((slide, _)) = self.width_slide else {
+            return; // A cancelled timer may still have a queued WM_TIMER.
+        };
+        let (width, finished) = slide.sample(now);
+        if finished {
+            self.stop_slide();
+        }
+        let (current, height) = platform::client_size(self.hwnd);
+        let width = width.round() as i32;
+        if width != current {
+            platform::set_client_size_px(self.hwnd, width, height, self.dpi);
+        }
+        if finished || width != current {
+            platform::invalidate(self.hwnd);
+        }
     }
 
     fn copy(&mut self) {
@@ -372,32 +447,36 @@ mod menu_fit_tests {
         menu_title_selected,
     };
 
-    #[test]
-    fn paints_reuse_hit_storage_and_remove_targets_from_the_previous_mode() {
-        use super::App;
-        use crate::{
-            actions::Action, engine::Mode, i18n::Lang, platform::WindowHandler,
-            ui::palette::ThemeMode,
-        };
-        use windows_sys::Win32::{
-            Foundation::HWND,
-            Graphics::Gdi::{GetDC, ReleaseDC, HDC},
-            UI::WindowsAndMessaging::*,
-        };
-        struct PaintWindow(HWND, HDC);
-        impl Drop for PaintWindow {
-            fn drop(&mut self) {
-                unsafe {
-                    ReleaseDC(self.0, self.1);
-                    DestroyWindow(self.0);
-                }
+    use super::App;
+    use crate::{
+        actions::Action,
+        engine::Mode,
+        i18n::Lang,
+        platform::{self, WindowHandler},
+        ui::palette::ThemeMode,
+    };
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{GetDC, ReleaseDC, HDC},
+        UI::WindowsAndMessaging::*,
+    };
+
+    struct PaintWindow(HWND, HDC);
+    impl Drop for PaintWindow {
+        fn drop(&mut self) {
+            unsafe {
+                ReleaseDC(self.0, self.1);
+                DestroyWindow(self.0);
             }
         }
+    }
+
+    fn paint_window() -> PaintWindow {
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
                 windows_sys::w!("STATIC"),
-                windows_sys::w!("Calc1 hit storage regression"),
+                windows_sys::w!("Calc1 hidden paint test"),
                 WS_OVERLAPPEDWINDOW,
                 0,
                 0,
@@ -412,8 +491,113 @@ mod menu_fit_tests {
         assert!(!hwnd.is_null());
         let window = PaintWindow(hwnd, unsafe { GetDC(hwnd) });
         assert!(!window.1.is_null());
+        window
+    }
+
+    #[test]
+    fn native_slide_keeps_equals_visible_on_reversal_and_stops_for_external_resize() {
+        use crate::ui::classic::slide::DURATION;
+        use std::time::Instant;
+
+        let window = paint_window();
+        let mut app = App::new(Mode::Standard, None, Lang::Ru, ThemeMode::White);
+        // SAFETY: this test owns the hidden window until all frames are painted.
+        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window.0) };
+        app.on_created(window.0, dpi);
+        let equals = |app: &mut App| {
+            app.on_paint(window.1);
+            app.hits
+                .iter()
+                .find(|h| matches!(h.action, Action::Equals | Action::ProgEquals))
+                .unwrap()
+                .rect
+        };
+        let compact = platform::client_size(window.0).0;
+        let key = equals(&mut app);
+        let start = Instant::now();
+        app.activate_mode(Mode::Scientific, Some(start));
+        let wide = app.preferred_size_px().0;
+        assert_eq!(platform::client_size(window.0).0, compact);
+        assert!((equals(&mut app).x - key.x).abs() <= 2);
+
+        let midway = start + DURATION / 2;
+        app.advance_slide(midway);
+        let current = platform::client_size(window.0).0;
+        assert!(compact < current && current < wide);
+        let moving = equals(&mut app);
+        assert_eq!((moving.w, moving.h), (key.w, key.h));
+        assert!(moving.x > key.x && moving.right() <= current);
+
+        app.activate_mode(Mode::Standard, Some(midway));
+        assert_eq!(platform::client_size(window.0).0, current);
+        assert!((equals(&mut app).x - moving.x).abs() <= 2);
+        assert!(!app.hits.iter().any(|h| matches!(h.action, Action::Inv)));
+        app.advance_slide(midway + DURATION);
+        assert_eq!(equals(&mut app), key);
+        assert!(app.width_slide.is_none());
+
+        app.activate_mode(Mode::Scientific, None);
+        let manual = wide + 90;
+        let height = platform::client_size(window.0).1;
+        platform::set_client_size_px(window.0, manual, height, dpi);
+        app.on_resize(manual, height);
+        let right = equals(&mut app).right();
+        app.activate_mode(Mode::Programmer, Some(start));
+        assert!(app.width_slide.is_none());
+        assert_eq!(platform::client_size(window.0).0, manual);
+        assert_eq!(equals(&mut app).right(), right);
+        app.activate_mode(Mode::Scientific, Some(start));
+        assert!(app.width_slide.is_none());
+        assert_eq!(platform::client_size(window.0).0, manual);
+
+        app.activate_mode(Mode::Standard, Some(start));
+        app.on_resize(wide, 640);
+        app.on_timer(super::WIDTH_TIMER);
+        assert!(app.width_slide.is_none());
+        assert_eq!(app.shared.client.w, wide);
+        app.on_destroy();
+    }
+
+    #[test]
+    fn native_equals_paints_hover_press_and_release_into_a_gdi_bitmap() {
+        let window = paint_window();
+        let mut app = App::new(Mode::Standard, None, Lang::Ru, ThemeMode::White);
+        app.on_created(window.0, 96);
+        let (w, h) = platform::client_size(window.0);
+        let frame = crate::ui::Canvas::new(window.1, w, h).unwrap();
+        let dc = frame.buffer_dc();
+        app.on_paint(dc);
+        let key = app
+            .hits
+            .iter()
+            .find(|h| matches!(h.action, Action::Equals))
+            .unwrap()
+            .rect;
+        // Sample below the gloss and above the glyph, away from antialiased edges.
+        let (x, y) = (key.x + key.w / 2, key.y + key.h / 4);
+        // SAFETY: frame owns the selected bitmap and DC throughout this test.
+        let pixel = || unsafe { windows_sys::Win32::Graphics::Gdi::GetPixel(dc, x, y) };
+        assert_eq!(pixel(), app.palette.eq_bottom);
+        app.on_mouse_move(x, y);
+        app.on_paint(dc);
+        assert_eq!(pixel(), app.palette.eq_hover);
+        app.on_lbutton_down(x, y);
+        app.on_paint(dc);
+        assert_eq!(pixel(), app.palette.eq_pressed);
+        app.on_lbutton_up(x, y);
+        app.on_paint(dc);
+        assert_eq!(pixel(), app.palette.eq_hover);
+        app.on_mouse_leave();
+        app.on_paint(dc);
+        assert_eq!(pixel(), app.palette.eq_bottom);
+        app.on_destroy();
+    }
+
+    #[test]
+    fn paints_reuse_hit_storage_and_remove_targets_from_the_previous_mode() {
+        let window = paint_window();
         let mut app = App::new(Mode::Programmer, None, Lang::Ru, ThemeMode::White);
-        app.on_created(hwnd, 96);
+        app.on_created(window.0, 96);
         app.on_paint(window.1);
         assert!(app
             .hits
@@ -456,47 +640,10 @@ mod menu_fit_tests {
 
     #[test]
     fn native_date_edits_survive_dpi_round_trip_without_size_accumulation() {
-        use super::App;
-        use crate::{
-            engine::Mode,
-            i18n::Lang,
-            platform::{self, WindowHandler},
-            ui::palette::ThemeMode,
-        };
-        use windows_sys::Win32::{
-            Foundation::HWND,
-            UI::{
-                Input::KeyboardAndMouse::{VK_1, VK_E, VK_RETURN},
-                WindowsAndMessaging::*,
-            },
-        };
-        struct HiddenWindow(HWND);
-        impl Drop for HiddenWindow {
-            fn drop(&mut self) {
-                unsafe {
-                    DestroyWindow(self.0);
-                }
-            }
-        }
-        // Hidden, test-owned HWND; no global display settings or foreground changes.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                windows_sys::w!("STATIC"),
-                windows_sys::w!("Calc1 DPI regression"),
-                WS_OVERLAPPEDWINDOW,
-                0,
-                0,
-                640,
-                480,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            )
-        };
-        assert!(!hwnd.is_null());
-        let _window = HiddenWindow(hwnd);
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_1, VK_E, VK_RETURN};
+
+        let window = paint_window();
+        let hwnd = window.0;
         let mut app = App::new(Mode::DateCalculation, None, Lang::Ru, ThemeMode::White);
         app.on_created(hwnd, 96);
         let original_size = app.preferred_client_size(Mode::DateCalculation);
@@ -646,14 +793,14 @@ impl WindowHandler for App {
         self.dpi = dpi;
         self.fonts = Fonts::new(dpi);
         self.shared.attach(hwnd, dpi, self.fonts.body);
-        let (w, h) = self.preferred_client_size(self.mode);
-        platform::set_client_size(hwnd, w, h, dpi);
+        let (w, h) = self.preferred_size_px();
+        platform::set_client_size_px(hwnd, w, h, dpi);
         self.shared.client = client_rect(hwnd, self.menu_bar_height());
         platform::set_window_title(hwnd, self.shared.text().app_title);
         self.sync_theme();
         self.manager.activate(self.mode, &mut self.shared);
         if self.screenshot.is_some() {
-            platform::set_timer(hwnd, 1, 700);
+            platform::set_timer(hwnd, SCREENSHOT_TIMER, 700);
         }
     }
 
@@ -668,6 +815,7 @@ impl WindowHandler for App {
             self.palette.bg_bottom,
         );
         self.draw_menu_bar(&mut canvas, w);
+        self.shared.slide_width = self.width_slide.map(|_| w);
         let palette = self.palette;
         let scale = self.shared.scale;
         let App {
@@ -679,6 +827,14 @@ impl WindowHandler for App {
             pressed,
             ..
         } = self;
+        if self.mode == Mode::Standard {
+            if let Some((_, previous @ (Mode::Scientific | Mode::Programmer))) = self.width_slide {
+                // Paint the departing columns only. The active UI below clears
+                // these hits and assigns stable IDs to the working numeric keys.
+                let mut ui = Ui::new(&mut canvas, fonts, palette, scale, None, None, hits);
+                manager.paint_extras(previous, &mut ui, shared);
+            }
+        }
         let mut ui = Ui::new(&mut canvas, fonts, palette, scale, *hot, *pressed, hits);
         if let Some(view) = manager.active_mut() {
             view.paint(&mut ui, shared);
@@ -689,7 +845,7 @@ impl WindowHandler for App {
                 let recent = &history[history.len().saturating_sub(metrics::HISTORY_VISIBLE)..];
                 ui.history(
                     Rect::new(
-                        shared.client.right() - w - m,
+                        shared.slide_width.unwrap_or(shared.client.right()) - w - m,
                         shared.client.y + m,
                         w,
                         ui.s(metrics::HISTORY_POPUP_H),
@@ -704,6 +860,8 @@ impl WindowHandler for App {
     }
 
     fn on_resize(&mut self, width: i32, height: i32) {
+        // Only external resizes reach here. Never fight a user drag or maximize.
+        self.stop_slide();
         if width <= 0 || height <= 0 {
             return;
         }
@@ -740,7 +898,16 @@ impl WindowHandler for App {
         let id = Ui::hit_at(&self.hits, x, y).map(|hit| hit.id);
         platform::set_hand_cursor(id.is_some());
         if id != self.hot {
+            if self.hot.is_none() {
+                platform::track_mouse_leave(self.hwnd);
+            }
             self.hot = id;
+            platform::invalidate(self.hwnd);
+        }
+    }
+
+    fn on_mouse_leave(&mut self) {
+        if self.hot.take().is_some() {
             platform::invalidate(self.hwnd);
         }
     }
@@ -908,10 +1075,14 @@ impl WindowHandler for App {
     }
 
     fn on_timer(&mut self, id: usize) {
-        if id != 1 {
+        if id == WIDTH_TIMER {
+            self.advance_slide(Instant::now());
             return;
         }
-        platform::kill_timer(self.hwnd, 1);
+        if id != SCREENSHOT_TIMER {
+            return;
+        }
+        platform::kill_timer(self.hwnd, SCREENSHOT_TIMER);
         if let Some(path) = self.screenshot.take() {
             if let Err(err) = platform::capture_window_png(self.hwnd, &path) {
                 let _ = std::fs::write(format!("{path}.error"), err);
@@ -929,6 +1100,7 @@ impl WindowHandler for App {
         if self.dpi == dpi {
             return;
         }
+        self.stop_slide();
         // Popup MenuStyle borrows HFONTs. Destroy it before dropping old fonts.
         platform::close_menus();
         self.menu_hits.clear();
@@ -948,6 +1120,12 @@ impl WindowHandler for App {
     }
 
     fn on_setting_change(&mut self) {
+        if self.width_slide.is_some() && !classic::animations_enabled() {
+            self.stop_slide();
+            let (w, h) = self.preferred_size_px();
+            platform::set_client_size_px(self.hwnd, w, h, self.dpi);
+            platform::invalidate(self.hwnd);
+        }
         let system_dark = platform::system_prefers_dark();
         if system_dark == self.system_dark {
             return;
@@ -1014,7 +1192,8 @@ impl WindowHandler for App {
     }
 
     fn on_destroy(&mut self) {
-        platform::kill_timer(self.hwnd, 1);
+        self.stop_slide();
+        platform::kill_timer(self.hwnd, SCREENSHOT_TIMER);
         platform::close_menus();
         self.manager.shutdown(&mut self.shared);
         platform::delete_brush(self.control_brush);

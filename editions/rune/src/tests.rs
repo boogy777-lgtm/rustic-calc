@@ -380,3 +380,180 @@ fn same_size_forms_keep_the_user_viewport_without_native_resize_requests() {
         assert!(rt.core().host.window_size_limits.is_none());
     }
 }
+
+fn next_native_frame(rt: &mut Runtime<State>, scale: f32) {
+    if let Some(frame) = rt.core_mut().host.window_frame.take() {
+        let (w, h) = frame.size.unwrap();
+        assert!(!frame.animate);
+        rt.step_viewport(
+            ((w * scale).round() / scale, (h * scale).round() / scale),
+            scale,
+        );
+    }
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn sliding_frame_keeps_display_and_five_columns_aligned() {
+    for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
+        assert_slide_at(dpi as f32 / 96.0);
+    }
+}
+
+fn assert_slide_at(scale: f32) {
+    let mut rt = start(Mode::Standard, scale);
+    rt.state.viewport.animations_enabled = Some(|| true);
+    let compact = classic::client_size(Mode::Standard, rt.input_scale()).0;
+    for c in ['2', '3', '1', '3'] {
+        let from = rt.viewport().0;
+        ctrl(&mut rt, c);
+        let mode = rt.state.mode;
+        let size = window_size(mode, scale);
+        let to = classic::client_size(mode, rt.input_scale()).0;
+        let mut frames = 0;
+        for _ in 0..10 {
+            next_native_frame(&mut rt, scale);
+            let visible = rt.viewport().0;
+            let (seven, equals) = if mode == Mode::Programmer {
+                ("prog-19", "prog-39")
+            } else {
+                ("key-10", "key-24")
+            };
+            let [x, _, w, _] = rt.presented(seven).unwrap().0;
+            let [ex, _, ew, _] = rt.presented(equals).unwrap().0;
+            let [_, _, dw, _] = rt.presented("readout").unwrap().0;
+            let inset = classic::slide::keypad_right_inset(visible, compact);
+            for (actual, expected) in [
+                (dw, visible - 2.0 * MARGIN),
+                (x, visible - inset - metrics::KEYPAD_W),
+                (ex + ew, visible - inset),
+                (w, metrics::KEY_CELL_W),
+            ] {
+                assert!(
+                    (actual - expected).abs() * rt.input_scale() <= 2.0,
+                    "{mode:?} at {visible} {actual} vs {expected}"
+                );
+            }
+            if (from - visible).abs() > 1.0 && (to - visible).abs() > 1.0 {
+                frames += 1;
+            }
+        }
+        assert_eq!(frames > 1, (from - to).abs() > 1.0);
+        assert!((rt.viewport().0 - to).abs() < 1.0);
+        assert_eq!(rt.core().host.window_size_limits.unwrap().min, size);
+        assert!(rt.core().host.window_frame.is_none());
+    }
+}
+
+#[test]
+fn equals_hover_and_press_use_win32_fills_and_keep_the_hit_target() {
+    for theme in [ThemeMode::White, ThemeMode::Dark] {
+        let mut rt = start(Mode::Standard, 1.0);
+        rt.update(move |s, _| s.theme = theme);
+        rt.frame(0.0);
+        let p = palette::resolve(theme, false);
+        for id in ["key-10", "key-27", "key-22"] {
+            rt.click(id);
+        }
+        let (x, y) = rt.find("key-24").unwrap();
+        let [left, top, ..] = rt.presented("key-24").unwrap().0;
+        for (i, expected) in [p.eq_hover, p.eq_pressed, p.eq_hover, p.eq_bottom]
+            .into_iter()
+            .enumerate()
+        {
+            // Even the top pixel stays inside the hit area when the cap sinks.
+            let edge = top + 0.5;
+            match i {
+                0 => rt.pointer_move(x, edge),
+                1 => rt.pointer_down(x, edge),
+                2 => rt.pointer_up(x, edge),
+                _ => rt.pointer_move(0., 0.),
+            }
+            rt.frame(1.0 / 60.0);
+            let (width, _, pixels) = rt
+                .capture_subtree_pixels("calculator")
+                .unwrap()
+                .to_rgba()
+                .unwrap();
+            let at = ((top as usize + 8) * width as usize + left as usize + 10) * 4;
+            let actual = &pixels[at..at + 3];
+            let rgb = [
+                color::red(expected),
+                color::green(expected),
+                color::blue(expected),
+            ];
+            assert!(
+                actual.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 2),
+                "{theme:?} {i} {actual:?} vs {rgb:?}"
+            );
+            let shift = if i == 1 {
+                metrics::EQUALS_PRESS_OFFSET
+            } else {
+                0.0
+            };
+            assert_eq!(rt.find("key-24"), Some((x, y + shift)));
+        }
+        assert_eq!(rt.state.copy_text(), "10");
+    }
+}
+
+#[test]
+fn wide_modes_keep_manual_width_and_only_request_the_new_height() {
+    let scale = 1.5;
+    let mut rt = start(Mode::Scientific, scale);
+    rt.state.viewport.animations_enabled = Some(|| true);
+    let initial = window_size(Mode::Scientific, scale);
+    let width = (initial.0 * scale).round() / scale + 80.0;
+    rt.set_viewport((width, initial.1), scale);
+    rt.frame(0.0);
+    for c in ['3', '2'] {
+        ctrl(&mut rt, c);
+        let target = window_size(rt.state.mode, scale);
+        let size = rt.core().host.window_frame.as_ref().unwrap().size.unwrap();
+        assert!((size.0 - width).abs() < 0.01, "{size:?} vs {width} {c}");
+        assert_eq!(size.1, target.1);
+        assert_eq!(rt.core().host.window_size_limits.unwrap().min, target);
+        next_native_frame(&mut rt, scale);
+        assert!(rt.core().host.window_frame.is_none());
+        let id = if c == '3' { "prog-39" } else { "key-24" };
+        let [x, _, w, _] = rt.presented(id).unwrap().0;
+        assert!((x + w - (rt.viewport().0 + metrics::WIDE_CONTENT_W) * 0.5).abs() < 1.0);
+    }
+}
+#[test]
+fn rapid_reversal_starts_at_the_visible_width_and_manual_resize_overrides_it() {
+    let mut rt = start(Mode::Standard, 1.0);
+    rt.state.viewport.animations_enabled = Some(|| true);
+    let compact = rt.viewport().0;
+    ctrl(&mut rt, '2');
+    for _ in 0..4 {
+        next_native_frame(&mut rt, 1.0);
+    }
+    let middle = rt.viewport().0;
+    assert!(middle > compact && middle < window_size(Mode::Scientific, 1.0).0);
+    ctrl(&mut rt, '1');
+    assert_eq!(
+        rt.core()
+            .host
+            .window_frame
+            .as_ref()
+            .unwrap()
+            .size
+            .unwrap()
+            .0,
+        middle
+    );
+    for _ in 0..2 {
+        next_native_frame(&mut rt, 1.0);
+    }
+    assert!(rt.viewport().0 < middle);
+    assert!(rt.presented("degrees").is_some());
+    rt.core_mut().host.window_frame.take();
+    rt.set_viewport((800.0, 600.0), 1.0);
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    rt.frame(0.25);
+    assert!(rt.core().host.window_frame.is_none());
+    assert_eq!(rt.presented("calculator").unwrap().0[2], 800.0);
+    assert!(rt.presented("degrees").is_none());
+}

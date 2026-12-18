@@ -244,20 +244,54 @@ impl Calculator {
             .min_w(0.0)
             .gap(GAP)
             .child(self.readout(mode, lang, grouping, ui));
-        let mut keys = row().gap(COLUMN_GAP).justify_center().h(KEYPAD_H);
+        let outgoing = ui
+            .slide_from
+            .filter(|m| mode == Mode::Standard && matches!(m, Mode::Programmer | Mode::Scientific));
+        let strip = |child: El, h: f32| {
+            if ui.slide_from.is_none() {
+                return child;
+            }
+            let width = if mode == Mode::Standard && outgoing.is_none() {
+                KEYPAD_W
+            } else {
+                WIDE_CONTENT_W
+            };
+            let compact = classic::client_size(Mode::Standard, ui.scale).0;
+            let inset = classic::slide::keypad_right_inset(ui.width, compact)
+                .max((ui.width - WIDE_CONTENT_W) * 0.5);
+            let x = ui.width - MARGIN - width - inset;
+            el().h(h).clip_x().child(child.absolute(x, 0.0).w(width))
+        };
+        let row_keys = || row().gap(COLUMN_GAP).justify_center().h(KEYPAD_H);
+        let programmer = || {
+            row_keys().child(self.selectors(lang, ui)).child(self.grid(
+                "prog",
+                &self.programmer_keys,
+                KEYPAD_COLS_WIDE,
+                KEYPAD_ROWS,
+                lang,
+                ui,
+            ))
+        };
         if mode == Mode::Programmer {
             return body
-                .child(self.bits(ui))
-                .child(keys.child(self.selectors(lang, ui)).child(self.grid(
-                    "prog",
-                    &self.programmer_keys,
-                    KEYPAD_COLS_WIDE,
-                    KEYPAD_ROWS,
-                    lang,
-                    ui,
-                )));
+                .child(strip(self.bits(ui), PROGRAMMER_BITS_H))
+                .child(strip(programmer(), KEYPAD_H));
         }
-        if mode == Mode::Scientific {
+        let mut keys = row_keys();
+        // Keep only the outgoing functions visible as the window closes.
+        // They are inert; the new numeric grid is live from the first frame.
+        if outgoing == Some(Mode::Programmer) {
+            // The dividing gap is inside the eight-column programmer grid.
+            keys = keys.gap(KEY_GAP).child(
+                el().inert()
+                    .clip_x()
+                    .w(WIDE_CONTENT_W - KEYPAD_W - KEY_GAP)
+                    .h(KEYPAD_H)
+                    .child(programmer().absolute(0.0, 0.0).w(WIDE_CONTENT_W)),
+            );
+        }
+        if mode == Mode::Scientific || outgoing == Some(Mode::Scientific) {
             let t = lang.text();
             let mut angles = ui.panel().h(KEYPAD_H - SCIENTIFIC_GRID_H - GAP_TIGHT);
             let mut choices = row().grow(1.0).gap(SELECTOR_GAP);
@@ -273,29 +307,35 @@ impl Calculator {
                 );
             }
             angles = angles.child(choices);
-            keys = keys.child(
-                col()
-                    .w(KEYPAD_W)
-                    .gap(GAP_TIGHT)
-                    .child(angles)
-                    .child(self.grid(
-                        "sci",
-                        &self.scientific_keys,
-                        KEYPAD_COLS,
-                        SCIENTIFIC_ROWS,
-                        lang,
-                        ui,
-                    )),
-            );
+            let functions = col()
+                .w(KEYPAD_W)
+                .gap(GAP_TIGHT)
+                .child(angles)
+                .child(self.grid(
+                    "sci",
+                    &self.scientific_keys,
+                    KEYPAD_COLS,
+                    SCIENTIFIC_ROWS,
+                    lang,
+                    ui,
+                ));
+            keys = keys.child(if outgoing.is_some() {
+                functions.inert()
+            } else {
+                functions
+            });
         }
-        body.child(keys.child(self.grid(
-            "key",
-            &self.standard_keys,
-            KEYPAD_COLS,
-            KEYPAD_ROWS,
-            lang,
-            ui,
-        )))
+        body.child(strip(
+            keys.child(self.grid(
+                "key",
+                &self.standard_keys,
+                KEYPAD_COLS,
+                KEYPAD_ROWS,
+                lang,
+                ui,
+            )),
+            KEYPAD_H,
+        ))
     }
 
     fn selectors(&self, lang: Lang, ui: Ui) -> El {

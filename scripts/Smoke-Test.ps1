@@ -20,6 +20,7 @@ if ($IncludeSystemTheme) { $themes += 'system' }
 $captureCount = 0
 foreach ($theme in $themes) {
     foreach ($language in @('ru', 'en')) {
+        $widths = @{}
         foreach ($mode in $modes) {
             $suffix = if ($language -eq 'ru') { '' } else { '-' + $language }
             $image = Join-Path $RunDirectory ($theme + '-' + $mode + $suffix + '.png')
@@ -55,6 +56,7 @@ foreach ($theme in $themes) {
             # within the content so title bars and window borders do not count.
             $bitmap = [Drawing.Bitmap]::new($image)
             try {
+                $widths[$mode] = $bitmap.Width
                 $colors = [Collections.Generic.HashSet[int]]::new()
                 for ($row = 1; $row -le 15; $row++) {
                     for ($column = 1; $column -le 15; $column++) {
@@ -69,6 +71,10 @@ foreach ($theme in $themes) {
             }
             $captureCount++
         }
+        # Compare inside a single renderer so native window frames cancel out.
+        if ($widths.scientific -ne $widths.programmer) {
+            throw "$theme/$language widths differ. Scientific $($widths.scientific) px, Programmer $($widths.programmer) px."
+        }
     }
 }
-Write-Host "PASS: $captureCount screenshots (eleven modes, $($themes -join '/'), RU/EN). Artifacts: $RunDirectory"
+Write-Host "PASS: $captureCount screenshots (eleven modes, $($themes -join '/'), RU/EN), equal scientific and programmer widths. Artifacts: $RunDirectory"

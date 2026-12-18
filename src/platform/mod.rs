@@ -4,7 +4,9 @@ mod menu;
 mod text;
 mod titlebar;
 pub use appearance::system_prefers_dark;
-pub use controls::{install_combo_paint, install_edit_paint, set_control_palette};
+pub use controls::{
+    install_combo_paint, install_edit_paint, set_control_palette, track_mouse_leave,
+};
 pub(crate) use text::with_utf16;
 pub use titlebar::set_dark_titlebar;
 pub mod png;
@@ -26,7 +28,7 @@ use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Controls::{
     GetComboBoxInfo, SetWindowTheme, COMBOBOXINFO, DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETREADONLY,
-    MEASUREITEMSTRUCT, ODT_COMBOBOX,
+    MEASUREITEMSTRUCT, ODT_COMBOBOX, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -61,6 +63,7 @@ pub trait WindowHandler {
     fn on_paint(&mut self, hdc: HDC);
     fn on_resize(&mut self, width: i32, height: i32);
     fn on_mouse_move(&mut self, x: i32, y: i32);
+    fn on_mouse_leave(&mut self);
     fn on_lbutton_down(&mut self, x: i32, y: i32);
     fn on_lbutton_up(&mut self, x: i32, y: i32);
     fn on_key(&mut self, vk: u16, ctrl: bool) -> bool;
@@ -384,24 +387,42 @@ pub fn clipboard_has_text() -> bool {
     unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT_VALUE) != 0 }
 }
 
-pub fn set_client_size(hwnd: HWND, width: i32, height: i32, dpi: u32) {
+pub fn can_slide_width(hwnd: HWND) -> bool {
+    // SAFETY: read-only queries on our top-level window.
+    unsafe { IsWindowVisible(hwnd) != 0 && IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 }
+}
+
+std::thread_local! {
+    // SetWindowPos sends sizing messages synchronously. The caller owns the
+    // layout during this call, including intermediate widths below the final
+    // tracking minimum. Never re-enter the borrowed App for those messages.
+    static SIZING_CLIENT: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// Resize the frame without moving its left edge. The caller updates layout.
+pub fn set_client_size_px(hwnd: HWND, width: i32, height: i32, dpi: u32) {
+    // SAFETY: the frame is writable for this call and hwnd belongs to this UI thread.
     unsafe {
         let mut frame = RECT {
             left: 0,
             top: 0,
-            right: scale(width, dpi),
-            bottom: scale(height, dpi),
+            right: width,
+            bottom: height,
         };
         AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
-        SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            0,
-            0,
-            frame.right - frame.left,
-            frame.bottom - frame.top,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        SIZING_CLIENT.with(|sizing| {
+            let previous = sizing.replace(hwnd);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                frame.right - frame.left,
+                frame.bottom - frame.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            sizing.set(previous);
+        });
     }
 }
 
@@ -897,6 +918,14 @@ pub fn capture_window_png(hwnd: HWND, path: &str) -> Result<(), String> {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return 1;
+    }
+    if matches!(msg, WM_GETMINMAXINFO | WM_SIZE)
+        && SIZING_CLIENT.with(|sizing| sizing.get() == hwnd)
+    {
+        return 0;
+    }
     if msg == WM_COMMAND
         && matches!(((wparam >> 16) & 0xffff) as u32, EN_CHANGE | EN_UPDATE)
         && SETTING_CONTROL_TEXT.with(std::cell::Cell::get)
@@ -922,10 +951,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if !matches!(
         msg,
         WM_PAINT
-            | WM_ERASEBKGND
             | WM_SIZE
             | WM_GETMINMAXINFO
             | WM_MOUSEMOVE
+            | WM_MOUSELEAVE
             | WM_LBUTTONDOWN
             | WM_LBUTTONUP
             | WM_MOUSEWHEEL
@@ -960,7 +989,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
-        WM_ERASEBKGND => 1,
         WM_SIZE => {
             let w = (lparam as u32 & 0xffff) as i16 as i32;
             let h = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
@@ -992,6 +1020,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             handler.on_mouse_move(x, y);
             0
         }
+        WM_MOUSELEAVE => {
+            handler.on_mouse_leave();
+            0
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam as u32 & 0xffff) as i16 as i32;
             let y = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
@@ -999,6 +1031,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SetCapture(hwnd);
             }
             handler.on_lbutton_down(x, y);
+            // SAFETY: the handler borrow ended. Paint the pressed face now,
+            // even when WM_LBUTTONUP is already waiting in the input queue.
+            unsafe { UpdateWindow(hwnd) };
             0
         }
         WM_LBUTTONUP => {
@@ -1294,10 +1329,9 @@ pub fn destroy_window(hwnd: HWND) {
     }
 }
 
-pub fn set_timer(hwnd: HWND, id: usize, ms: u32) {
-    unsafe {
-        SetTimer(hwnd, id, ms, None);
-    }
+pub fn set_timer(hwnd: HWND, id: usize, ms: u32) -> bool {
+    // SAFETY: WM_TIMER is dispatched by our window procedure, with no callback.
+    unsafe { SetTimer(hwnd, id, ms, None) != 0 }
 }
 
 pub fn kill_timer(hwnd: HWND, id: usize) {

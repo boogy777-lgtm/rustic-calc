@@ -10,8 +10,7 @@ mod forms;
 mod menu;
 mod platform;
 mod widgets;
-
-use std::cell::Cell;
+mod window;
 
 use rune::{App, AppSpec, ColorScheme, Cx, El, Env, Key, KeyEvent, Tx, col, el, row};
 use rustic_calc_app::actions::Action;
@@ -27,6 +26,7 @@ use forms::Forms;
 use menu::Panel;
 use metrics::{COLUMN_GAP, MARGIN};
 use widgets::Ui;
+use window::{Viewport, window_size};
 
 struct State {
     mode: Mode,
@@ -38,14 +38,7 @@ struct State {
     can_paste: bool,
     calculator: Calculator,
     forms: Forms,
-    monitor: Option<f32>,
-    requested_size: Option<(f32, f32)>,
-    // Immediate input builds a view before the host receives the new viewport.
-    // Only that build needs the requested client dimensions.
-    first_layout: Cell<Option<(f32, f32)>>,
-    // Tx::scale includes the *last committed* view zoom, even if multiple
-    // events and polls are processed before Rune commits another view.
-    drawn_zoom: Cell<f32>,
+    viewport: Viewport,
 }
 
 impl State {
@@ -60,52 +53,19 @@ impl State {
             can_paste: false,
             calculator: Calculator::new(),
             forms: Forms::new(today),
-            monitor: None,
-            requested_size: None,
-            first_layout: Cell::new(None),
-            drawn_zoom: Cell::new(1.0),
+            viewport: Viewport::default(),
         }
     }
 
     fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
-        // The native window jump and Rune's layout animation are independent.
+        // The window slide and Rune's layout animation are independent.
         // End any running tracks (including an opening menu) in this commit.
         tx.settle();
         self.forms.dismiss();
         self.panel = Panel::Main;
         self.history = false;
+        self.viewport.switch(self.mode, mode, tx);
         self.mode = mode;
-        self.sync_window(tx, true);
-    }
-
-    fn sync_window(&mut self, tx: &mut Tx, switching: bool) -> bool {
-        let measured = tx.scale() / self.drawn_zoom.get();
-        let same_monitor = self
-            .monitor
-            .filter(|scale| (scale - measured).abs() < 0.0001);
-        if !switching && same_monitor.is_some() {
-            return false;
-        }
-        let monitor = same_monitor.unwrap_or(measured);
-        let size = window_size(self.mode, monitor);
-        // Keep the user's size when moving between units, dates and worksheets.
-        if same_monitor.is_some() && self.requested_size == Some(size) {
-            return false;
-        }
-        self.monitor = Some(monitor);
-        self.requested_size = Some(size);
-        if switching {
-            // Mirror Rune's Windows client rounding before laying out controls.
-            let zoom = content_scale::logical_scale(monitor);
-            let points = |n: f32| (n * monitor).round() / monitor / zoom;
-            self.first_layout
-                .set(Some((points(size.0), points(size.1))));
-        } else {
-            self.first_layout.set(None);
-        }
-        tx.set_window_size_limits(Some(size), None);
-        tx.resize_window_instant(size);
-        true
     }
 
     fn apply(&mut self, action: Action) {
@@ -136,15 +96,8 @@ impl State {
     }
 }
 
-fn window_size(mode: Mode, monitor: f32) -> (f32, f32) {
-    let (w, h) = classic::client_size(mode, content_scale::physical_scale(monitor));
-    let zoom = content_scale::logical_scale(monitor);
-    (w * zoom, h * zoom)
-}
-
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    // Initial placement and changes of monitor DPI.
-    s.sync_window(tx, false)
+    s.viewport.poll(s.mode, tx)
 }
 
 // Mode and menu shortcuts precede focused editors. Rune keeps IME composition,
@@ -197,18 +150,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let monitor = s.monitor.unwrap_or(1.0);
-    let zoom = content_scale::logical_scale(monitor);
-    cx.zoom(zoom);
-    s.drawn_zoom.set(zoom);
-    let scale = content_scale::physical_scale(monitor);
-    // Always observe the actual viewport so manual resizing, DPI changes and
-    // Windows' pixel rounding take effect as soon as the host reports them.
-    let (width, height) = s.first_layout.take().unwrap_or(cx.window_size());
+    let (width, height, slide_from, scale) = s.viewport.layout(s.mode, cx);
     let ui = Ui {
         palette: palette::resolve(s.theme, cx.system_dark()),
         width,
         height,
+        slide_from,
         menu_height: classic::menu_height(scale),
         scale,
     };
@@ -253,9 +200,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(ui.menu_bar(s))
         .child(body);
     // Rune always constrains the outermost element to the current viewport.
-    el().w_full()
-        .h_full()
-        .child(ui.overlay(root, s).absolute(0.0, 0.0))
+    let mut surface = el().w_full().h_full();
+    if slide_from.is_some() && width < cx.window_size().0 {
+        surface = surface.gradient(Ui::color(p.bg_top), Ui::color(p.bg_bottom));
+    }
+    surface.child(ui.overlay(root, s).absolute(0.0, 0.0))
 }
 
 fn color_scheme(theme: ThemeMode) -> ColorScheme {
@@ -289,7 +238,11 @@ fn main() -> Result<(), String> {
     let screenshot = options.screenshot.take();
     let scale = platform::initial_scale();
     let size = window_size(options.mode, scale);
-    let app = app(State::new(options, platform::today()), size);
+    let mut state = State::new(options, platform::today());
+    if screenshot.is_none() {
+        state.viewport.animations_enabled = Some(classic::animations_enabled);
+    }
+    let app = app(state, size);
     if let Some(path) = screenshot {
         let mut runtime =
             app.headless_runtime(size, Env::new(platform::system_prefers_dark(), scale));

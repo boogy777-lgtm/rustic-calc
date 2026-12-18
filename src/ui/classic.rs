@@ -12,8 +12,19 @@ pub mod coordinate_text;
 pub(crate) mod menu_metrics;
 #[path = "metrics.rs"]
 pub mod metrics;
+#[cfg(windows)]
+#[path = "../platform/motion.rs"]
+mod motion;
 #[path = "palette.rs"]
 pub mod palette;
+#[path = "slide.rs"]
+pub mod slide;
+#[cfg(windows)]
+pub use motion::animations_enabled;
+#[cfg(not(windows))]
+pub fn animations_enabled() -> bool {
+    false
+}
 
 use self::palette::{Palette, ThemeMode};
 use rustic_calc_app::actions::{Action, KeySpec, KeyStyle};
@@ -156,16 +167,13 @@ pub fn mode_client_size(mode: Mode, menu_height: i32) -> (i32, i32) {
             metrics::MARGIN * 2.0 + metrics::KEYPAD_W,
             metrics::COMPACT_CONTENT_H,
         ),
-        Mode::Scientific => (
-            metrics::MARGIN * 2.0 + metrics::KEYPAD_W * 2.0 + metrics::COLUMN_GAP,
-            metrics::COMPACT_CONTENT_H,
-        ),
-        Mode::Programmer => (
-            metrics::MARGIN * 2.0
-                + metrics::PROGRAMMER_BASE_W
-                + metrics::COLUMN_GAP
-                + metrics::KEYPAD_WIDE_W,
-            metrics::PROGRAMMER_CONTENT_H,
+        Mode::Scientific | Mode::Programmer => (
+            metrics::MARGIN * 2.0 + metrics::WIDE_CONTENT_W,
+            if mode == Mode::Programmer {
+                metrics::PROGRAMMER_CONTENT_H
+            } else {
+                metrics::COMPACT_CONTENT_H
+            },
         ),
         Mode::Statistics => (
             metrics::MARGIN * 2.0 + metrics::SIDEBAR_W,
@@ -287,12 +295,14 @@ pub fn menu_items(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyFace {
     pub fill: u32,
     pub border: u32,
     pub text: u32,
     pub gloss: Option<u32>,
+    /// Label depression in logical pixels. The button hit rectangle stays put.
+    pub offset_y: f32,
 }
 
 pub fn key_face(
@@ -309,6 +319,24 @@ pub fn key_face(
             border: p.disabled_border,
             text: p.disabled_text,
             gloss: None,
+            offset_y: 0.0,
+        };
+    }
+    if style == KeyStyle::Equals && (pressed || hot) {
+        return KeyFace {
+            fill: if pressed { p.eq_pressed } else { p.eq_hover },
+            border: if pressed {
+                p.eq_pressed_border
+            } else {
+                p.eq_hover_border
+            },
+            text: p.text,
+            gloss: None,
+            offset_y: if pressed {
+                metrics::EQUALS_PRESS_OFFSET
+            } else {
+                0.0
+            },
         };
     }
     let (base, border, text, top) = match style {
@@ -331,6 +359,7 @@ pub fn key_face(
         border,
         text,
         gloss: (!(pressed || hot || primary)).then_some(top),
+        offset_y: 0.0,
     }
 }
 
@@ -432,6 +461,25 @@ mod tests {
     }
 
     #[test]
+    fn scientific_and_programmer_share_a_width_and_keep_the_same_five_numeric_columns() {
+        use metrics::*;
+        assert_eq!(WIDE_CONTENT_W + 2.0 * MARGIN, 604.0);
+        assert_eq!(PROGRAMMER_BASE_W, KEY_CELL_W * 2.0 + KEY_GAP);
+        assert_eq!(
+            PROGRAMMER_BASE_W + COLUMN_GAP + KEYPAD_WIDE_W,
+            KEYPAD_W * 2.0 + COLUMN_GAP
+        );
+        for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
+            let monitor = dpi as f32 / 96.0;
+            let scale = monitor.min(monitor.cbrt());
+            let science = client_size(Mode::Scientific, scale);
+            let programmer = client_size(Mode::Programmer, scale);
+            assert_eq!(science.0, programmer.0);
+            assert_eq!(programmer.1 - science.1, GAP + PROGRAMMER_BITS_H);
+        }
+    }
+
+    #[test]
     fn preserve_zero_equals_decimal_and_programmer_availability() {
         let keys = actions::standard_keys();
         let slots = key_slots(&keys, metrics::KEYPAD_COLS, metrics::KEYPAD_ROWS);
@@ -474,8 +522,24 @@ mod tests {
                 (normal.fill, normal.border, normal.gloss),
                 (p.eq_bottom, p.eq_border, Some(p.eq_top))
             );
-            assert_eq!(equals(true, false, true).fill, p.key_hover);
-            assert_eq!(equals(true, true, true).fill, p.key_pressed);
+            let hover = equals(true, false, true);
+            let down = equals(true, true, true);
+            assert_eq!((hover.fill, hover.border), (p.eq_hover, p.eq_hover_border));
+            assert_eq!(
+                (down.fill, down.border),
+                (p.eq_pressed, p.eq_pressed_border)
+            );
+            assert_eq!(down, equals(true, true, false));
+            assert_ne!(hover.fill, normal.fill);
+            assert_ne!(hover.fill, down.fill);
+            assert!(color::red(down.fill) > color::green(down.fill));
+            assert!(color::green(down.fill) > color::blue(down.fill));
+            assert_eq!((normal.offset_y, hover.offset_y), (0., 0.));
+            assert_eq!(down.offset_y, metrics::EQUALS_PRESS_OFFSET);
+            assert_eq!((hover.gloss, down.gloss), (None, None));
+            assert_eq!(equals(false, true, true).offset_y, 0.);
+            let digit = key_face(p, KeyStyle::Normal, true, true, true, false);
+            assert_eq!((digit.fill, digit.offset_y), (p.key_pressed, 0.));
             assert_eq!(equals(false, true, true).fill, p.disabled_bg);
             assert_eq!(equals(false, true, true).gloss, None);
             assert_eq!(

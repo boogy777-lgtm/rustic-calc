@@ -1,6 +1,6 @@
 use crate::actions::{standard_keys, Action};
 use crate::engine::Mode;
-use crate::ui::{metrics, Rect, Ui};
+use crate::ui::{metrics, Ui};
 use rustic_calc_app::keypad::{action_for_char, action_for_key, ArithmeticSession};
 
 use super::{keypad_key, Shared, View};
@@ -25,29 +25,15 @@ impl View for StandardView {
     fn on_enter(&mut self, _shared: &mut Shared) {}
 
     fn paint(&mut self, ui: &mut Ui, shared: &mut Shared) {
-        let client = shared.client;
-        let m = ui.s(metrics::MARGIN);
-        let display = Rect::new(
-            client.x + m,
-            client.y + m,
-            client.w - m * 2,
-            ui.s(metrics::DISPLAY_H),
-        );
+        let display = shared.calculator_display();
         ui.display(
             display,
             &self.display(shared),
             &self.session.expression(shared.grouping),
             self.session.engine.has_error(),
         );
-        let keypad_w = ui.s(metrics::KEYPAD_W);
-        let keypad = Rect::new(
-            client.x + (client.w - keypad_w) / 2,
-            display.bottom() + ui.s(metrics::GAP),
-            keypad_w,
-            ui.s(metrics::KEYPAD_H),
-        );
         ui.keypad(
-            keypad,
+            shared.numeric_keys(self.mode()),
             &standard_keys(),
             metrics::KEYPAD_COLS,
             metrics::KEYPAD_ROWS,

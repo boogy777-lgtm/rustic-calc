@@ -53,6 +53,7 @@ pub const PAD_DISPLAY: f32 = 8.0;
 pub const PAD_RESULT: f32 = 7.0;
 pub const PAD_BUTTON: f32 = 3.0;
 pub const GLOSS_H: f32 = 3.0;
+pub const EQUALS_PRESS_OFFSET: f32 = 1.0;
 
 // Display / history ---------------------------------------------------------
 pub const DISPLAY_H: f32 = 74.0;
@@ -91,7 +92,10 @@ pub const BIT_ROW_GAP: f32 = 6.0;
 pub const BIT_EDGE_LABEL_W: f32 = 24.0;
 pub const BIT_EDGE_PAD: f32 = 4.0;
 pub const BIT_GROUP_GAP: f32 = 14.0;
-pub const PROGRAMMER_BASE_W: f32 = 180.0;
+/// Scientific has two five-column grids. Programmer keeps the same width
+/// by stacking base and word-size selectors in the remaining two columns.
+pub const WIDE_CONTENT_W: f32 = KEYPAD_W * 2.0 + COLUMN_GAP;
+pub const PROGRAMMER_BASE_W: f32 = WIDE_CONTENT_W - COLUMN_GAP - KEYPAD_WIDE_W;
 pub const PROGRAMMER_BITS_H: f32 = 62.0;
 pub const COMPACT_CONTENT_H: f32 = MARGIN * 2.0 + DISPLAY_H + GAP + KEYPAD_H;
 pub const PROGRAMMER_CONTENT_H: f32 = COMPACT_CONTENT_H + GAP + PROGRAMMER_BITS_H;

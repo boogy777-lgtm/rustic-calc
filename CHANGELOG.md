@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Matched the scientific and programmer window widths. The two programmer
+  selectors now share a column as wide as two keys. Changing window width
+  slides the numeric keypad with the right edge when Windows animations are on.
+- The equals key gains a light orange tint on hover. Pressing it deepens the
+  color, darkens the outline and moves the label down one logical pixel.
 - Added a fourth Windows edition with Anomaly Rune, shared calculator
   sessions, native Rune text editors, headless screenshots and an installer.
 - Rune switches modes without animating controls through the previous layout.

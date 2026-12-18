@@ -62,6 +62,30 @@ padding determine the top of the content. The standard display stretches
 between the margins while the centered 5 × 6 keypad retains its design size.
 Scientific mode adds the angle selector and functions to its left. Programmer
 mode adds two bit rows, base and word-size selectors and an eight-column grid.
+Both wide modes use 604 logical pixels across, including margins.
+The stacked selectors occupy 110 logical pixels, the width of two keys and
+one gap. Three programmer columns and the five numeric columns fill the rest.
+The bit rows only increase height. Switching between these modes preserves
+any extra width supplied by the user.
+
+The transition follows the [Windows Calculator expansion example](https://learn.microsoft.com/en-us/windows/win32/uxguide/vis-animations).
+[slide.rs](../src/ui/slide.rs) computes width from elapsed time over 120 ms
+and keeps the numeric columns together at the right edge. Each host schedules
+frames on its own event loop. Height changes once. A reversal starts at the
+visible width. Startup, screenshots, DPI changes and disabled Windows client
+animations bypass the slide.
+
+The equals key uses the operator colors at rest, a pale orange hover fill
+and a stronger orange fill with a dark outline while pressed. The equals
+sign moves down one logical pixel. Rune moves the key face with it. All
+renderers keep the hit rectangle fixed.
+
+Rune headless captures at a simulated 150% show the three pointer states.
+
+| Rest | Hover | Press |
+| --- | --- | --- |
+| ![Rest](images/rune-equals-rest.png) | ![Hover](images/rune-equals-hover.png) | ![Pressed](images/rune-equals-down.png) |
+
 Statistics uses the history, readout and statistics keys shared by the unit,
 date and worksheet sidebars. Coordinates uses the full width for editing.
 
@@ -79,10 +103,11 @@ within fields. The screenshot path renders the calculator subtree in memory
 without reading the desktop. The same view serves interactive and headless tests.
 
 Rune drains key presses and pointer clicks before acquiring the next drawable.
-Both paths use the same mode command, settle ongoing layout transitions and
-request the new minimum and client size in one transaction. The first layout
-uses the requested size rounded to device pixels while the native resize is
-pending. Later layouts use the actual viewport, including manual resizing.
+Both paths use the same mode command and settle ongoing layout transitions.
+Rune uses instant window resize requests for each sampled width. The native
+minimum allows intermediate widths until the slide finishes. Forms use the
+target size rounded to device pixels while the native resize is pending.
+Later layouts use the actual viewport, including manual resizing.
 Switches between equal-size forms keep the current window size.
 
 ## State and lifetime

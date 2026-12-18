@@ -1015,6 +1015,21 @@ impl AppState {
     fn refresh(&self, ui: &AppWindow) {
         let t = self.text();
         let p = palette::resolve(self.theme, self.system_dark);
+        // Keep only the outgoing extra columns for the collapse animation.
+        // The five numeric columns already belong to the active standard mode.
+        let previous = MODES[ui.get_mode_index() as usize];
+        if self.mode == Mode::Standard && previous != self.mode {
+            let columns = match previous {
+                Mode::Scientific => metrics::KEYPAD_COLS,
+                Mode::Programmer => metrics::KEYPAD_COLS_WIDE - metrics::KEYPAD_COLS,
+                _ => 0,
+            };
+            let keys = self.key_model.iter().filter(|key| key.col < columns as i32);
+            ui.set_outgoing_keys(ModelRc::new(VecModel::from_iter(keys)));
+            if columns != 0 {
+                ui.set_outgoing_fields(ModelRc::new(VecModel::from_iter(self.field_model.iter())));
+            }
+        }
         let mut fields = self.fields();
         ui.set_status_area(forms::arrange(self.mode, &mut fields));
         for f in &mut fields {

@@ -366,7 +366,7 @@ impl GpuiCalc {
             content = content.child(
                 labeled(
                     t.diff_ymwd,
-                    result_box(parts, false, 0., RESULT_SMALL_H, p, window),
+                    result_box(parts, false, 0., RESULT_SMALL_H, p, window, self.slide),
                     p,
                 )
                 .mb(dp(GAP_FORM)),
@@ -386,6 +386,7 @@ impl GpuiCalc {
                     RESULT_SMALL_H,
                     p,
                     window,
+                    self.slide,
                 ),
                 p,
             ))
@@ -433,7 +434,7 @@ impl GpuiCalc {
             .child(
                 labeled(
                     t.to,
-                    result_box(converted, invalid, 0., RESULT_H, p, window),
+                    result_box(converted, invalid, 0., RESULT_H, p, window, self.slide),
                     p,
                 )
                 .mt(dp(GAP_BLOCK)),
@@ -556,6 +557,7 @@ impl GpuiCalc {
             RESULT_H,
             p,
             window,
+            self.slide,
         );
         form(self.lang.text().worksheet_title, combo, p)
             .child(div().flex().flex_col().mt(dp(GAP_BLOCK)).children(rows))
@@ -841,8 +843,11 @@ fn result_box(
     height: f32,
     p: Skin,
     window: &Window,
+    slide: Option<ModeSlide>,
 ) -> Div {
-    let width = window.viewport_size().width / dp(1.).to_pixels(window.rem_size());
+    // Measure against the fixed form being revealed, even on the first frame.
+    let width = slide.map_or(window.viewport_size(), |s| s.target).width
+        / dp(1.).to_pixels(window.rem_size());
     let available = width - SIDEBAR_W - MARGIN * 3. - offset - 2. * PAD_RESULT;
     let font = fit_font(
         window,

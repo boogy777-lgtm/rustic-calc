@@ -108,6 +108,62 @@ impl ProgrammerView {
             }
         }
     }
+
+    fn paint_keys(&self, ui: &mut Ui, shared: &Shared, numeric: Rect, extras_only: bool) {
+        let top = numeric.y;
+        let prog = &self.session.state;
+        let t = shared.text();
+        let group_gap = ui.s(metrics::GAP_BLOCK);
+        let group_h = (ui.s(metrics::KEYPAD_H) - group_gap) / 2;
+        let left = numeric.x - numeric.w - ui.s(COLUMN_GAP);
+        let base = Rect::new(left, top, ui.s(BASE_PANEL_W), group_h);
+        ui.panel(base);
+        let (title, rows) = selector_layout(base, shared.scale);
+        ui.form_label(title, t.base);
+        for (cell, (base_value, label)) in rows.into_iter().zip(classic::bases(t)) {
+            ui.selector_item(
+                cell,
+                label,
+                Action::ProgBase(base_value),
+                prog.base == base_value,
+            );
+        }
+
+        let word_panel = Rect::new(
+            base.x,
+            base.bottom() + group_gap,
+            base.w,
+            top + ui.s(metrics::KEYPAD_H) - base.bottom() - group_gap,
+        );
+        ui.panel(word_panel);
+        let (title, rows) = selector_layout(word_panel, shared.scale);
+        ui.form_label(title, t.word_size);
+        for (cell, (word, label)) in rows.into_iter().zip(classic::words(t)) {
+            ui.selector_item(cell, label, Action::ProgWord(word), prog.word == word);
+        }
+
+        let key_x = base.right() + ui.s(COLUMN_GAP);
+        let key_w = numeric.right() - key_x;
+        let mut keys = programmer_keys();
+        for key in &mut keys {
+            key.enabled = classic::programmer_key_enabled(key, prog.base);
+        }
+        if extras_only {
+            let slots = classic::key_slots(&keys, metrics::KEYPAD_COLS_WIDE, metrics::KEYPAD_ROWS);
+            for (key, slot) in keys.iter_mut().zip(slots) {
+                if slot.col >= metrics::KEYPAD_COLS_WIDE - metrics::KEYPAD_COLS {
+                    key.style = crate::actions::KeyStyle::Blank;
+                }
+            }
+        }
+        ui.keypad(
+            Rect::new(key_x, top, key_w, ui.s(metrics::KEYPAD_H)),
+            &keys,
+            metrics::KEYPAD_COLS_WIDE,
+            metrics::KEYPAD_ROWS,
+            ui.s(metrics::GAP_KEYPAD),
+        );
+    }
 }
 
 impl View for ProgrammerView {
@@ -118,16 +174,10 @@ impl View for ProgrammerView {
     fn on_enter(&mut self, _shared: &mut Shared) {}
 
     fn paint(&mut self, ui: &mut Ui, shared: &mut Shared) {
-        let t = shared.text();
-        let client = shared.client;
+        let client = shared.keypad_client();
         let m = ui.s(metrics::MARGIN);
         let gap = ui.s(metrics::GAP);
-        let display = Rect::new(
-            client.x + m,
-            client.y + m,
-            client.w - m * 2,
-            ui.s(metrics::DISPLAY_H),
-        );
+        let display = shared.calculator_display();
         let text = self.display(shared);
         let prog = &self.session.state;
         let expression = prog.expression();
@@ -181,48 +231,11 @@ impl View for ProgrammerView {
         );
         Self::bit_panel(ui, bits, prog);
 
-        let top = bits.bottom() + gap;
-        let group_gap = ui.s(metrics::GAP_BLOCK);
-        let group_h = (ui.s(metrics::KEYPAD_H) - group_gap) / 2;
-        let base = Rect::new(client.x + m, top, ui.s(BASE_PANEL_W), group_h);
-        ui.panel(base);
-        let (title, rows) = selector_layout(base, shared.scale);
-        ui.form_label(title, t.base);
-        for (cell, (base_value, label)) in rows.into_iter().zip(classic::bases(t)) {
-            ui.selector_item(
-                cell,
-                label,
-                Action::ProgBase(base_value),
-                prog.base == base_value,
-            );
-        }
+        self.paint_keys(ui, shared, shared.numeric_keys(self.mode()), false);
+    }
 
-        let word_panel = Rect::new(
-            base.x,
-            base.bottom() + group_gap,
-            base.w,
-            top + ui.s(metrics::KEYPAD_H) - base.bottom() - group_gap,
-        );
-        ui.panel(word_panel);
-        let (title, rows) = selector_layout(word_panel, shared.scale);
-        ui.form_label(title, t.word_size);
-        for (cell, (word, label)) in rows.into_iter().zip(classic::words(t)) {
-            ui.selector_item(cell, label, Action::ProgWord(word), prog.word == word);
-        }
-
-        let key_x = base.right() + ui.s(COLUMN_GAP);
-        let key_w = ui.s(metrics::KEYPAD_WIDE_W).min(client.right() - m - key_x);
-        let mut keys = programmer_keys();
-        for key in &mut keys {
-            key.enabled = classic::programmer_key_enabled(key, prog.base);
-        }
-        ui.keypad(
-            Rect::new(key_x, top, key_w, ui.s(metrics::KEYPAD_H)),
-            &keys,
-            metrics::KEYPAD_COLS_WIDE,
-            metrics::KEYPAD_ROWS,
-            ui.s(metrics::GAP_KEYPAD),
-        );
+    fn paint_extras(&self, ui: &mut Ui, shared: &Shared, numeric: Rect) {
+        self.paint_keys(ui, shared, numeric, true);
     }
 
     fn action(&mut self, action: Action, shared: &mut Shared) {

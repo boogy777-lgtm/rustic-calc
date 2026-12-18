@@ -5,7 +5,7 @@ export { Palette } from "std-widgets.slint";
 export struct Skin {
     top: color, bottom: color, panel: color, panel-border: color, screen: color,
     border: color, text: color, muted: color, error: color, disabled: color,
-    selected: color, selected-text: color, hover: color, pressed: color,
+    selected: color, selected-text: color, pressed: color,
     edit: color, edit-text: color, edit-hover: color, edit-focus: color,
     bit-on: color, bit-off: color,
 }
@@ -19,7 +19,7 @@ export struct Sizes {
     panel-radius: length, radius: length, item-radius: length, gloss-radius: length, gloss-h: length,
     screen-h: length, expression-h: length, sidebar-h: length, history-top: length,
     history-bottom: length, history-height: length, history-title: length, history-footer: length,
-    grid-w: length, grid-h: length, wide-w: length, scientific-h: length,
+    grid-w: length, grid-h: length, wide-w: length, wide-content-w: length, scientific-h: length,
     bits-h: length, bit-inset: length, bit-h: length, bit-gap: length, bit-edge: length, bit-pad: length, bit-group: length, base-w: length, selector-gap: length, label-h: length,
     menu-foot: length,
     popup-edge: length, popup-row: length, popup-check: length, popup-arrow: length,
@@ -35,8 +35,12 @@ export global Classic {
     in property <Sizes> s;
 }
 
+export struct KeyPaint {
+    fill: color, border: color, text: color, gloss: color, offset-y: length,
+}
+
 export struct Face {
-    fill: color, border: color, text: color, gloss: color, size: length,
+    normal: KeyPaint, hover: KeyPaint, pressed: KeyPaint, size: length,
 }
 
 export struct KeyCell {
@@ -59,23 +63,26 @@ component ButtonFace inherits Rectangle {
     accessible-label: label;
     accessible-enabled: enabled;
     accessible-action-default => { if root.enabled { root.pressed(); } }
-    background: active || pointer.pressed ? Classic.p.pressed : pointer.has-hover && enabled ? Classic.p.hover : face.fill;
-    border-color: face.border;
+    private property <KeyPaint> paint: active || pointer.pressed ? face.pressed : pointer.has-hover && enabled ? face.hover : face.normal;
+    background: paint.fill;
+    border-color: paint.border;
     border-width: 1phx;
     border-radius: Classic.s.radius;
 
-    if !root.active && !pointer.has-hover && !pointer.pressed: Rectangle {
+    if root.paint.gloss.alpha > 0: Rectangle {
         x: 1px;
         y: 1px;
         width: parent.width - 2px;
         height: Classic.s.gloss-h;
         border-radius: Classic.s.gloss-radius;
-        background: root.face.gloss;
+        background: root.paint.gloss;
     }
 
     Text {
+        y: root.paint.offset-y;
+        height: parent.height;
         text: root.label;
-        color: root.face.text;
+        color: root.paint.text;
         font-size: root.face.size;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -90,6 +97,7 @@ component ButtonFace inherits Rectangle {
 
 component Keypad inherits Rectangle {
     in property <[KeyCell]> keys;
+    in property <bool> interactive: true;
     callback activate(int);
     for key in root.keys: ButtonFace {
         x: key.col * (Classic.s.key-w + Classic.s.key-gap);
@@ -99,7 +107,7 @@ component Keypad inherits Rectangle {
         visible: !key.blank;
         label: key.label;
         face: key.face;
-        enabled: key.enabled;
+        enabled: root.interactive && key.enabled;
         active: key.active;
         pressed => { root.activate(key.command); }
     }
@@ -171,6 +179,7 @@ export struct FieldSpec {
 component Selector inherits Panel {
     in property <FieldSpec> field;
     in property <bool> vertical;
+    in property <bool> interactive: true;
     callback selected(int);
     private property <length> start: Classic.s.pad + (vertical ? Classic.s.label-h + Classic.s.selector-gap : 0px);
     private property <length> item-w: vertical ? self.width - 2 * Classic.s.pad
@@ -199,8 +208,9 @@ component Selector inherits Panel {
         background: pointer.pressed ? Classic.p.pressed : self.chosen || pointer.has-hover ? Classic.p.selected : transparent;
         accessible-role: radio-button;
         accessible-checked: self.chosen;
+        accessible-enabled: root.interactive;
         accessible-label: option;
-        accessible-action-default => { root.selected(i); }
+        accessible-action-default => { if root.interactive { root.selected(i); } }
         Text {
             text: option;
             color: parent.chosen || pointer.has-hover ? Classic.p.selected-text : Classic.p.text;
@@ -208,7 +218,7 @@ component Selector inherits Panel {
             vertical-alignment: center;
             overflow: elide;
         }
-        pointer := TouchArea { clicked => { root.selected(i); } }
+        pointer := TouchArea { enabled: root.interactive; clicked => { root.selected(i); } }
     }
 }
 
@@ -650,6 +660,10 @@ export component AppWindow inherits Window {
     in property <int> mode-index;
     in property <length> client-width;
     in property <length> client-height;
+    in property <bool> sliding;
+    in property <length> slide-inset;
+    in property <length> slide-width;
+    private property <length> visible-width: root.sliding ? min(root.slide-width, root.width) : root.width;
     in property <length> menu-height;
     preferred-width: client-width;
     preferred-height: client-height;
@@ -681,6 +695,8 @@ export component AppWindow inherits Window {
     in property <[KeyCell]> keys;
     in property <[KeyCell]> secondary-keys;
     in property <[KeyCell]> bit-keys;
+    in property <[KeyCell]> outgoing-keys;
+    in property <[FieldSpec]> outgoing-fields;
     in property <bool> form;
     in property <bool> show-history;
     in property <string> history-text;
@@ -695,11 +711,16 @@ export component AppWindow inherits Window {
     private property <bool> sidebar: root.form || root.mode-index == 3;
     private property <bool> programmer: root.bit-keys.length > 0;
     private property <bool> scientific: root.secondary-keys.length > 0;
+    private property <bool> collapsing: root.sliding && root.mode-index == 0 && root.outgoing-keys.length > 0;
     private property <int> paste-request;
     private property <bool> dialog: show-about || show-help;
-    private property <length> keypad-left: root.form ? Classic.s.margin
-        : root.programmer ? Classic.s.margin + Classic.s.base-w + Classic.s.column-gap
-        : (root.width - Classic.s.grid-w - (root.scientific ? Classic.s.grid-w + Classic.s.column-gap : 0px)) / 2;
+    // Reveal the extra columns at the left. The readout stretches while the
+    // numeric pad stays intact against the moving right edge.
+    private property <length> grid-width: root.scientific || root.programmer ? Classic.s.wide-content-w : Classic.s.grid-w;
+    private property <length> grid-left: root.form ? Classic.s.margin
+        : root.sliding ? root.visible-width - root.slide-inset - root.grid-width
+        : (root.width - root.grid-width) / 2;
+    private property <length> keypad-left: root.grid-left + (root.programmer ? Classic.s.base-w + Classic.s.column-gap : 0px);
     private property <length> grid-top: root.sidebar ? root.height - Classic.s.margin - Classic.s.grid-h
         : root.menu-height + Classic.s.margin + Classic.s.screen-h + Classic.s.gap + (root.programmer ? Classic.s.bits-h + Classic.s.gap : 0px);
 
@@ -746,7 +767,7 @@ export component AppWindow inherits Window {
             Readout {
                 x: root.sidebar ? root.keypad-left : Classic.s.margin;
                 y: root.sidebar ? root.grid-top - Classic.s.gap - self.height : root.menu-height + Classic.s.margin;
-                width: root.sidebar ? Classic.s.grid-w : root.width - Classic.s.margin * 2;
+                width: root.sidebar ? Classic.s.grid-w : root.visible-width - Classic.s.margin * 2;
                 height: root.sidebar ? Classic.s.sidebar-h : Classic.s.screen-h;
                 value: root.display;
                 expression: root.expression;
@@ -754,23 +775,34 @@ export component AppWindow inherits Window {
                 binary: root.binary;
             }
             if root.programmer: Bits {
-                x: Classic.s.margin;
+                x: root.sliding ? root.grid-left : Classic.s.margin;
                 y: root.grid-top - Classic.s.gap - Classic.s.bits-h;
-                width: root.width - 2 * Classic.s.margin;
+                width: root.sliding ? root.grid-width : root.width - 2 * Classic.s.margin;
                 height: Classic.s.bits-h;
                 bits: root.bit-keys;
                 activate(command) => { keyboard.focus(); root.request-action(command); }
             }
-            if root.scientific || root.programmer: Rectangle {
+            if root.scientific || root.programmer || root.collapsing: Rectangle {
                 property <length> half: (Classic.s.grid-h - Classic.s.column-gap) / 2;
-                for field[i] in root.fields: Selector {
-                    x: root.programmer ? Classic.s.margin : root.keypad-left;
+                property <bool> vertical: root.programmer || (root.collapsing && root.outgoing-fields.length == 2);
+                property <length> left: root.grid-left - (root.collapsing ? Classic.s.grid-w + Classic.s.column-gap : 0px);
+                for field[i] in (root.collapsing ? root.outgoing-fields : root.fields): Selector {
+                    x: parent.left;
                     y: root.grid-top + i * (parent.half + Classic.s.column-gap);
-                    width: root.programmer ? Classic.s.base-w : Classic.s.grid-w;
-                    height: root.programmer ? parent.half : Classic.s.grid-h - Classic.s.scientific-h - Classic.s.tight;
+                    width: parent.vertical ? Classic.s.base-w : Classic.s.grid-w;
+                    height: parent.vertical ? parent.half : Classic.s.grid-h - Classic.s.scientific-h - Classic.s.tight;
                     field: field;
-                    vertical: root.programmer;
+                    vertical: parent.vertical;
+                    interactive: !root.collapsing;
                     selected(index) => { keyboard.focus(); root.request-field-selection(field.id, index); }
+                }
+                if root.collapsing: Keypad {
+                    x: parent.left + (parent.vertical ? Classic.s.base-w + Classic.s.column-gap : 0px);
+                    y: root.grid-top + Classic.s.grid-h - self.height;
+                    width: root.grid-left - self.x - Classic.s.key-gap;
+                    height: parent.vertical ? Classic.s.grid-h : Classic.s.scientific-h;
+                    keys: root.outgoing-keys;
+                    interactive: false;
                 }
             }
             Keypad {

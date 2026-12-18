@@ -100,6 +100,17 @@ fn clean_properties(hwnd: HWND) {
     }
 }
 
+pub fn track_mouse_leave(hwnd: HWND) {
+    let mut tracking = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: HOVER_DEFAULT,
+    };
+    // SAFETY: the OS reads the local request synchronously and posts WM_MOUSELEAVE.
+    unsafe { TrackMouseEvent(&mut tracking) };
+}
+
 fn state_message(hwnd: HWND, msg: u32) -> bool {
     unsafe {
         match msg {
@@ -113,13 +124,7 @@ fn state_message(hwnd: HWND, msg: u32) -> bool {
             }
             WM_MOUSEMOVE if GetPropW(hwnd, HOT).is_null() => {
                 SetPropW(hwnd, HOT, 1usize as HANDLE);
-                let mut tracking = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: HOVER_DEFAULT,
-                };
-                TrackMouseEvent(&mut tracking);
+                track_mouse_leave(hwnd);
                 true
             }
             WM_MOUSELEAVE => {

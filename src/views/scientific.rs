@@ -30,15 +30,7 @@ impl View for ScientificView {
     fn on_enter(&mut self, _shared: &mut Shared) {}
 
     fn paint(&mut self, ui: &mut Ui, shared: &mut Shared) {
-        let client = shared.client;
-        let m = ui.s(metrics::MARGIN);
-        let gap = ui.s(metrics::GAP);
-        let display = Rect::new(
-            client.x + m,
-            client.y + m,
-            client.w - m * 2,
-            ui.s(metrics::DISPLAY_H),
-        );
+        let display = shared.calculator_display();
         ui.display(
             display,
             &self.display(shared),
@@ -46,11 +38,21 @@ impl View for ScientificView {
             self.session.engine.has_error(),
         );
 
-        let column_w = ui.s(metrics::KEYPAD_W);
-        let between = ui.s(COLUMN_GAP);
-        let total = column_w * 2 + between;
-        let left_x = client.x + (client.w - total) / 2;
-        let top = display.bottom() + gap;
+        let numeric = shared.numeric_keys(self.mode());
+        self.paint_extras(ui, shared, numeric);
+        ui.keypad(
+            numeric,
+            &standard_keys(),
+            metrics::KEYPAD_COLS,
+            metrics::KEYPAD_ROWS,
+            ui.s(metrics::GAP_KEYPAD),
+        );
+    }
+
+    fn paint_extras(&self, ui: &mut Ui, shared: &Shared, numeric: Rect) {
+        let column_w = numeric.w;
+        let left_x = numeric.x - column_w - ui.s(COLUMN_GAP);
+        let top = numeric.y;
         // Make the segmented angle selector as tall as the shortfall between
         // the scientific grid and the standard keypad so both columns end on
         // the same baseline.
@@ -75,20 +77,6 @@ impl View for ScientificView {
             GRID_ROWS,
             ui.s(metrics::GAP_KEYPAD),
             if self.session.inv { inv } else { None },
-        );
-
-        let right = Rect::new(
-            left_x + column_w + between,
-            top,
-            column_w,
-            ui.s(metrics::KEYPAD_H),
-        );
-        ui.keypad(
-            right,
-            &standard_keys(),
-            metrics::KEYPAD_COLS,
-            metrics::KEYPAD_ROWS,
-            ui.s(metrics::GAP_KEYPAD),
         );
     }
 

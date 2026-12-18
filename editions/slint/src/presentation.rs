@@ -1,7 +1,7 @@
 //! Translate Win32 metrics and COLORREF values to Slint logical lengths and colors.
 use crate::{
     classic::{self, color, metrics as m, palette},
-    AppWindow, Face, MenuHeading, Sizes, Skin,
+    AppWindow, Face, KeyPaint, MenuHeading, Sizes, Skin,
 };
 use rustic_calc_app::{actions::KeyStyle, engine::Mode, i18n::Lang};
 use slint::{Color, LogicalSize, ModelRc, VecModel};
@@ -24,7 +24,6 @@ pub fn skin(p: &palette::Palette) -> Skin {
         disabled: ink(p.disabled_text),
         selected: ink(p.selection_bg),
         selected_text: ink(p.selection_text),
-        hover: ink(p.key_hover),
         pressed: ink(p.key_pressed),
         edit: ink(p.control_bg),
         edit_text: ink(p.control_text),
@@ -42,12 +41,20 @@ pub fn face(
     enabled: bool,
     primary: bool,
 ) -> Face {
-    let source = classic::key_face(p, style, enabled, false, false, primary);
+    let paint = |pressed, hot| {
+        let source = classic::key_face(p, style, enabled, pressed, hot, primary);
+        KeyPaint {
+            fill: ink(source.fill),
+            border: ink(source.border),
+            text: ink(source.text),
+            gloss: source.gloss.map(ink).unwrap_or_default(),
+            offset_y: source.offset_y,
+        }
+    };
     Face {
-        fill: ink(source.fill),
-        border: ink(source.border),
-        text: ink(source.text),
-        gloss: source.gloss.map(ink).unwrap_or_default(),
+        normal: paint(false, false),
+        hover: paint(false, true),
+        pressed: paint(true, false),
         size: classic::key_font(label) as f32,
     }
 }
@@ -87,6 +94,7 @@ pub fn sizes() -> Sizes {
         grid_w: m::KEYPAD_W,
         grid_h: m::KEYPAD_H,
         wide_w: m::KEYPAD_WIDE_W,
+        wide_content_w: m::WIDE_CONTENT_W,
         scientific_h: m::SCIENTIFIC_GRID_H,
         bits_h: m::PROGRAMMER_BITS_H,
         base_w: m::PROGRAMMER_BASE_W,
@@ -130,4 +138,31 @@ pub fn layout(ui: &AppWindow, mode: Mode, lang: Lang, scale: f32) -> LogicalSize
     }
     ui.set_headings(ModelRc::new(VecModel::from(headings)));
     LogicalSize::new(width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_enabled_equals_has_an_orange_press_and_label_offset() {
+        for p in [&palette::LIGHT, &palette::WHITE, &palette::DARK] {
+            let eq = face(p, "=", KeyStyle::Equals, true, false);
+            assert_eq!(eq.normal.gloss, ink(p.eq_top));
+            assert_eq!(eq.hover.fill, ink(p.eq_hover));
+            assert_eq!(eq.hover.border, ink(p.eq_hover_border));
+            assert_eq!(eq.hover.offset_y, 0.);
+            assert_eq!(eq.pressed.fill, ink(p.eq_pressed));
+            assert_eq!(eq.pressed.border, ink(p.eq_pressed_border));
+            assert_eq!(eq.pressed.offset_y, m::EQUALS_PRESS_OFFSET);
+            assert_eq!((eq.hover.gloss.alpha(), eq.pressed.gloss.alpha()), (0, 0));
+
+            let disabled = face(p, "=", KeyStyle::Equals, false, false);
+            assert_eq!(disabled.normal, disabled.hover);
+            assert_eq!(disabled.normal, disabled.pressed);
+            let digit = face(p, "0", KeyStyle::Normal, true, false);
+            assert_eq!(digit.pressed.fill, ink(p.key_pressed));
+            assert_eq!(digit.pressed.offset_y, 0.);
+        }
+    }
 }

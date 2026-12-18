@@ -200,7 +200,12 @@ impl<'a> Ui<'a> {
         };
         let pad = self.s(metrics::PAD_BUTTON);
         self.text(
-            Rect::new(rect.x + pad, rect.y, rect.w - pad * 2, rect.h),
+            Rect::new(
+                rect.x + pad,
+                rect.y + self.s(face.offset_y),
+                rect.w - pad * 2,
+                rect.h,
+            ),
             label,
             font,
             face.text,
