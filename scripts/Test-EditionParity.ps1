@@ -52,8 +52,22 @@ function Read-ClientSample([string] $path, [RusticCalcFrame] $border) {
     try {
         $width = $bmp.Width + $border.Left - $border.Right
         $height = $bmp.Height + $border.Top - $border.Bottom
+        $name = [IO.Path]::GetFileName($path)
+        # All three calculator modes launch with a right-aligned zero.
+        # Scan through its middle, inside the display and clear of the border.
+        if ($name -match '-(standard|scientific|programmer)(-en)?\.png$') {
+            $middle = if ($Matches[1] -eq 'programmer') { 0.162 } else { 0.19 }
+            $y = [int]($height * $middle) - $border.Top
+            $background = $bmp.GetPixel([int]($width / 2) - $border.Left, $y).G
+            $ink = 0
+            for ($x = [int]($width * 0.85); $x -lt [int]($width * 0.968); $x++) {
+                $pixel = $bmp.GetPixel($x - $border.Left, $y)
+                if ([Math]::Abs([int]$pixel.G - $background) -ge 80) { $ink++ }
+            }
+            if ($ink -lt 2) { throw "Missing right-aligned zero in $path." }
+        }
         $samples = @{}
-        if ([IO.Path]::GetFileName($path) -like '*-standard*.png') {
+        if ($name -like '*-standard*.png') {
             foreach ($name in $regions.Keys) {
                 $samples[$name] = @(foreach ($y in $regions[$name].Y) {
                     foreach ($x in $regions[$name].X) {

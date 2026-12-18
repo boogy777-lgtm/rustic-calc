@@ -152,17 +152,13 @@ fn readout(p: &'static Palette) -> gpui::Div {
         .flex_shrink_0()
 }
 
-fn binary_lines(text: &str) -> Option<String> {
+fn binary_lines(text: &str) -> Option<[String; 2]> {
     let groups: Vec<_> = text.split_whitespace().collect();
     if groups.len() <= 8 {
         return None;
     }
     let split = groups.len() - 8;
-    Some(format!(
-        "{}\n{}",
-        groups[..split].join(" "),
-        groups[split..].join(" ")
-    ))
+    Some([groups[..split].join(" "), groups[split..].join(" ")])
 }
 
 fn display(
@@ -184,6 +180,7 @@ fn display(
     let mut body = readout(p)
         .h(dp(height))
         .flex()
+        .justify_end()
         .items_center()
         .px(dp(PAD_DISPLAY - 1.))
         .overflow_hidden();
@@ -201,9 +198,13 @@ fn display(
                 .child(expression),
         );
     }
+    // A non-wrapping text run may measure only the glyphs. Anchor the
+    // container at the right edge and align each binary row independently.
     let value = div()
-        .w_full()
-        .text_right()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .items_end()
         .whitespace_nowrap()
         .text_color(tint(if error { p.error } else { p.text }));
     if let Some(lines) = split {
@@ -213,7 +214,7 @@ fn display(
                 .mt(dp(EXPRESSION_H))
                 .text_size(dp(FONT_DISPLAY_SMALL as f32))
                 .line_height(dp(line_h))
-                .child(lines),
+                .children(lines),
         )
     } else {
         let font = fit_font(
@@ -620,7 +621,7 @@ mod tests {
         let bits = "1010 0000 0000 0000 0000 0000 0000 0000 0001";
         assert_eq!(
             binary_lines(bits).unwrap(),
-            "1010\n0000 0000 0000 0000 0000 0000 0000 0001"
+            ["1010", "0000 0000 0000 0000 0000 0000 0000 0001"]
         );
     }
 }
