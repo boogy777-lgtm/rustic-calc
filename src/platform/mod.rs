@@ -2,9 +2,11 @@ mod appearance;
 mod controls;
 mod menu;
 mod text;
+mod titlebar;
 pub use appearance::system_prefers_dark;
 pub use controls::{install_combo_paint, install_edit_paint, set_control_palette};
 pub(crate) use text::with_utf16;
+pub use titlebar::set_dark_titlebar;
 pub mod png;
 pub use menu::{close_all as close_menus, install_class as install_menu_class};
 pub use menu::{root_is_open, show_menu, take_dismiss_click, MenuItem, MenuStyle};
@@ -16,7 +18,6 @@ use rustic_calc_app::startup::MODE_SHORTCUTS;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::DataExchange::*;
@@ -166,19 +167,6 @@ pub fn delete_brush(brush: HBRUSH) {
         unsafe {
             DeleteObject(brush as HGDIOBJ);
         }
-    }
-}
-
-/// Applies the immersive dark title bar when available.
-pub fn set_dark_titlebar(hwnd: HWND, dark: bool) {
-    let value: BOOL = if dark { 1 } else { 0 };
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &value as *const BOOL as *const c_void,
-            std::mem::size_of::<BOOL>() as u32,
-        );
     }
 }
 
@@ -388,11 +376,7 @@ pub fn set_window_title(hwnd: HWND, title: &str) {
 }
 
 pub fn menu_bar_height(dpi: u32, line_height: i32) -> i32 {
-    use crate::ui::metrics;
-    line_height
-        + scale(metrics::MENU_TEXT_PAD_Y as i32, dpi) * 2
-        + scale(metrics::MENU_FOOT_GAP as i32, dpi) * 2
-        + 1
+    crate::ui::classic::bar_height_px(line_height, crate::ui::DpiScale::new(dpi).factor())
 }
 
 pub fn clipboard_has_text() -> bool {

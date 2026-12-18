@@ -10,7 +10,7 @@ $issPath = Join-Path $root 'packaging\RusticCalc.iss'
 $buildText = [IO.File]::ReadAllText($buildPath)
 $issText = [IO.File]::ReadAllText($issPath)
 
-foreach ($scriptName in @('Build-Portable.ps1', 'Build-LicenseNotices.ps1', 'License-Notice-Exceptions.psd1', 'Build-Release.ps1', 'Build-Editions.ps1', 'Verify-EditionArtifacts.ps1', 'Test-Installer.ps1', 'Smoke-Test.ps1', 'Test-SlintDpi.ps1', 'Set-CalcCommand.ps1', 'Test-CalcCommand.ps1')) {
+foreach ($scriptName in @('Build-Portable.ps1', 'Build-LicenseNotices.ps1', 'License-Notice-Exceptions.psd1', 'Build-Release.ps1', 'Build-Editions.ps1', 'Verify-EditionArtifacts.ps1', 'Test-Installer.ps1', 'Smoke-Test.ps1', 'Test-EditionParity.ps1', 'Test-SlintDpi.ps1', 'Set-CalcCommand.ps1', 'Test-CalcCommand.ps1')) {
     $tokens = $null
     $parseErrors = $null
     $scriptPath = Join-Path $PSScriptRoot $scriptName

@@ -4,7 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A Windows calculator written in Rust with Win32, Slint, GPUI and Rune editions.
-The original Win32 edition uses GDI and does not need a GPU UI framework.
+Win32 defines the interface for all four editions. Its menu, panel sizes,
+key positions, fonts, colors and control states are shared. Each toolkit
+draws its own widgets and handles text entry and focus.
 The app is MIT licensed and has a Russian and English UI.
 
 ![Scientific mode, dark theme](docs/images/scientific-dark.png)
@@ -51,9 +53,9 @@ engine independent, and discuss any dependency changes before implementation.
 - System, light and dark themes; shared selection/focus styling.
 - Compact per-monitor scaling, keyboard shortcuts and screenshot CLI.
   Above 100%, the interface grows by the cube root of the Windows scale.
-  At 150%, that gives 114.47% of the original width and height. The Rune
-  standard keypad window has a 307 × 424 design area, about 351 × 485
-  physical pixels at 150%, excluding the Windows frame.
+  At 150%, the 287 × 286 logical pixel keypad occupies about 329 × 327
+  physical pixels. All editions measure the Windows menu font in both
+  languages to fit the window around the controls and the longer menu.
 - Offline WGS84 → MSK: region/zone templates, editable PROJ parameters and
   custom definitions. 262 community templates cover 79 regions; other regional
   groups allow manual definitions. [Usage, sources and accuracy limits](docs/COORDINATES.md).
@@ -101,9 +103,10 @@ Their dependencies are isolated from the standard Win32 build. See
 ### Rune
 
 This edition uses [Anomaly's Rune](https://github.com/anomalyco/rune) for its
-window, graphics, grid, input fields and keyboard handling. Open the mode
-menu at the top left, use RU/EN to switch languages and open ••• for theme,
-digit grouping and calculator history. Screenshots use the same view tree
+window, graphics, grid, input fields and keyboard handling. The Win32 menu
+bar offers View, Edit, Language, Theme and Help. Use View to change modes,
+toggle grouping or open calculator history with Ctrl+H.
+Screenshots use the same view tree
 through Rune's CPU rasterizer. The project pins Rust 1.99.1 to match the Rune
 workspace. Cargo 1.98.1 cannot load its inherited feature settings.
 

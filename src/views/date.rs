@@ -14,11 +14,6 @@ use crate::units;
 use super::common::sidebar;
 use super::{Shared, View};
 
-const GAP_ROW: f32 = 18.0;
-const FIELD_W: f32 = 70.0;
-const FIELD_STEP: f32 = 82.0;
-const ERROR_H: f32 = 20.0;
-
 const ID_MODE: u16 = 300;
 const ID_FROM: u16 = 301;
 const ID_TO: u16 = 302;
@@ -70,7 +65,7 @@ fn layout(shared: &Shared, difference: bool) -> Layout {
     let value_label = stack.take(s(metrics::FIELD_LABEL_H));
     stack.advance(s(metrics::GAP_HAIRLINE));
     let value_edit = stack.take(s(metrics::FIELD_H));
-    stack.advance(s(GAP_ROW));
+    stack.advance(s(metrics::DATE_GAP_ROW));
 
     let (years_label, years_edit) = if difference {
         (Rect::new(content.x, 0, 0, 0), Rect::new(content.x, 0, 0, 0))
@@ -78,7 +73,7 @@ fn layout(shared: &Shared, difference: bool) -> Layout {
         let label = stack.take(s(metrics::FIELD_LABEL_H));
         stack.advance(s(metrics::GAP_HAIRLINE));
         let edit = stack.take(s(metrics::FIELD_H));
-        stack.advance(s(GAP_ROW));
+        stack.advance(s(metrics::DATE_GAP_ROW));
         (label, edit)
     };
 
@@ -93,7 +88,7 @@ fn layout(shared: &Shared, difference: bool) -> Layout {
         calculate.right() + s(metrics::GAP_FORM),
         action_row.y,
         content.w - calculate.w - s(metrics::GAP_FORM),
-        s(ERROR_H),
+        s(metrics::DATE_ERROR_H),
     );
     stack.advance(s(metrics::GAP_SECTION));
 
@@ -113,10 +108,10 @@ fn layout(shared: &Shared, difference: bool) -> Layout {
 
     let col_w = s(metrics::FORM_COL_W);
     let second_x = content.x + col_w + s(metrics::FORM_COL_GAP);
-    let field_w = s(FIELD_W);
+    let field_w = s(metrics::DATE_FIELD_W);
     let years_x = content.x;
-    let months_x = content.x + s(FIELD_STEP);
-    let days_x = content.x + s(FIELD_STEP * 2.0);
+    let months_x = content.x + s(metrics::DATE_FIELD_STEP);
+    let days_x = content.x + s(metrics::DATE_FIELD_STEP * 2.0);
     Layout {
         title,
         mode,
@@ -421,7 +416,7 @@ mod layout_tests {
                 let l = layout(&shared, difference);
                 let last_input = if difference { l.to_edit } else { l.days_edit };
                 assert!(l.calculate.y >= last_input.bottom());
-                assert!(l.calculate.y - last_input.bottom() <= shared.s(GAP_ROW));
+                assert!(l.calculate.y - last_input.bottom() <= shared.s(metrics::DATE_GAP_ROW));
                 assert!(l.result_b_label.y >= l.calculate.bottom());
                 assert!(l.result_b.bottom() <= shared.client.bottom() - shared.s(metrics::MARGIN));
                 assert!(l.error.x >= l.calculate.right());

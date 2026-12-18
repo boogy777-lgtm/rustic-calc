@@ -1,492 +1,865 @@
-import { AboutSlint, Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { AboutSlint, ScrollView, TextEdit } from "std-widgets.slint";
 export { Palette } from "std-widgets.slint";
 
+// Values originate in the Win32 renderer. Slint only lays out and draws them.
+export struct Skin {
+    top: color, bottom: color, panel: color, panel-border: color, screen: color,
+    border: color, text: color, muted: color, error: color, disabled: color,
+    selected: color, selected-text: color, hover: color, pressed: color,
+    edit: color, edit-text: color, edit-hover: color, edit-focus: color,
+    bit-on: color, bit-off: color,
+}
+
+export struct Sizes {
+    family: string, body: length, small: length, title: length,
+    display: length, middle: length, reduced: length,
+    margin: length, gap: length, tight: length,
+    key-gap: length, column-gap: length, key-w: length, key-h: length,
+    pad: length, display-pad: length, result-pad: length,
+    panel-radius: length, radius: length, item-radius: length, gloss-radius: length, gloss-h: length,
+    screen-h: length, expression-h: length, sidebar-h: length, history-top: length,
+    history-bottom: length, history-height: length, history-title: length, history-footer: length,
+    grid-w: length, grid-h: length, wide-w: length, scientific-h: length,
+    bits-h: length, bit-inset: length, bit-h: length, bit-gap: length, bit-edge: length, bit-pad: length, bit-group: length, base-w: length, selector-gap: length, label-h: length,
+    menu-foot: length,
+    popup-edge: length, popup-row: length, popup-check: length, popup-arrow: length,
+    popup-separator: length, combo-list: length, combo-item: length,
+}
+
+export global Classic {
+    in property <Skin> p;
+    in property <Sizes> s;
+}
+
+export struct Face {
+    fill: color, border: color, text: color, gloss: color, size: length,
+}
+
 export struct KeyCell {
-    label: string,
-    command: int,
-    row: int,
-    col: int,
-    row_span: int,
-    col_span: int,
-    enabled: bool,
-    style: int,
+    label: string, command: int, row: int, col: int, row-span: int, col-span: int,
+    enabled: bool, blank: bool, active: bool, face: Face,
+}
+
+export struct MenuEntry {
+    title: string, shortcut: string, checked: bool, enabled: bool,
+    separator: bool, submenu: bool,
+}
+
+component ButtonFace inherits Rectangle {
+    in property <string> label;
+    in property <Face> face;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    callback pressed();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.pressed(); } }
+    background: active || pointer.pressed ? Classic.p.pressed : pointer.has-hover && enabled ? Classic.p.hover : face.fill;
+    border-color: face.border;
+    border-width: 1phx;
+    border-radius: Classic.s.radius;
+
+    if !root.active && !pointer.has-hover && !pointer.pressed: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: Classic.s.gloss-h;
+        border-radius: Classic.s.gloss-radius;
+        background: root.face.gloss;
+    }
+
+    Text {
+        text: root.label;
+        color: root.face.text;
+        font-size: root.face.size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    pointer := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.pressed(); }
+    }
+}
+
+component Keypad inherits Rectangle {
+    in property <[KeyCell]> keys;
+    callback activate(int);
+    for key in root.keys: ButtonFace {
+        x: key.col * (Classic.s.key-w + Classic.s.key-gap);
+        y: key.row * (Classic.s.key-h + Classic.s.key-gap);
+        width: key.col-span * (Classic.s.key-w + Classic.s.key-gap) - Classic.s.key-gap;
+        height: key.row-span * (Classic.s.key-h + Classic.s.key-gap) - Classic.s.key-gap;
+        visible: !key.blank;
+        label: key.label;
+        face: key.face;
+        enabled: key.enabled;
+        active: key.active;
+        pressed => { root.activate(key.command); }
+    }
+}
+
+component Panel inherits Rectangle {
+    background: Classic.p.panel;
+    border-color: Classic.p.panel-border;
+    border-width: 1phx;
+    border-radius: Classic.s.panel-radius;
+}
+
+component Screen inherits Rectangle {
+    background: Classic.p.screen;
+    border-color: Classic.p.border;
+    border-width: 1phx;
+    border-radius: Classic.s.radius;
+}
+
+component Readout inherits Screen {
+    in property <string> expression;
+    in property <string> value;
+    in property <bool> error;
+    in property <bool> result;
+    in property <bool> binary;
+    private property <length> inset: result ? Classic.s.result-pad : Classic.s.display-pad;
+    private property <length> available: self.width - 2 * inset;
+    // Measure the actual typeface. Wide binary words retain both halves.
+    large := Text { visible: false; text: root.value; font-size: Classic.s.display; }
+    middle := Text { visible: false; text: root.value; font-size: Classic.s.middle; }
+    small := Text { visible: false; text: root.value; font-size: Classic.s.reduced; }
+    Text {
+        x: root.inset;
+        y: root.inset;
+        width: root.available;
+        height: Classic.s.expression-h;
+        text: root.expression;
+        color: Classic.p.muted;
+        font-size: Classic.s.small;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: root.inset;
+        width: root.available;
+        text: root.value;
+        color: root.error ? Classic.p.error : Classic.p.text;
+        font-size: !root.result && large.preferred-width <= root.available ? Classic.s.display
+            : middle.preferred-width <= root.available ? Classic.s.middle
+            : min(Classic.s.reduced, Classic.s.reduced * root.available / max(1px, small.preferred-width) * (root.binary ? 1.8 : 1));
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        wrap: root.binary ? word-wrap : no-wrap;
+    }
+}
+
+export struct BoxSpec {
+    left: length, top: length, w: length, h: length,
 }
 
 export struct FieldSpec {
-    id: int,
-    label: string,
-    value: string,
-    kind: int,
-    options: [string],
-    selected: int,
-    command: int,
+    id: int, label: string, value: string, kind: int,
+    options: [string], selected: int, command: int,
+    caption: BoxSpec, bounds: BoxSpec, face: Face,
+    heading: bool, note: bool, readonly: bool, panel: bool,
+}
+
+component Selector inherits Panel {
+    in property <FieldSpec> field;
+    in property <bool> vertical;
+    callback selected(int);
+    private property <length> start: Classic.s.pad + (vertical ? Classic.s.label-h + Classic.s.selector-gap : 0px);
+    private property <length> item-w: vertical ? self.width - 2 * Classic.s.pad
+        : (self.width - 2 * Classic.s.pad - (field.options.length - 1) * Classic.s.selector-gap) / max(field.options.length, 1);
+    private property <length> item-h: !vertical ? self.height - 2 * Classic.s.pad
+        : (self.height - start - Classic.s.pad - (field.options.length - 1) * Classic.s.selector-gap) / max(field.options.length, 1);
+    if root.vertical: Text {
+        x: Classic.s.pad;
+        y: Classic.s.pad;
+        height: Classic.s.label-h;
+        width: root.item-w;
+        text: root.field.label;
+        color: Classic.p.muted;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+    }
+    for option[i] in root.field.options: Rectangle {
+        property <bool> chosen: root.field.selected == i;
+        x: Classic.s.pad + (root.vertical ? 0px : (root.item-w + Classic.s.selector-gap) * i);
+        y: root.start + (root.vertical ? (root.item-h + Classic.s.selector-gap) * i : 0px);
+        width: root.item-w;
+        height: root.item-h;
+        border-radius: Classic.s.item-radius;
+        border-width: self.chosen ? 1phx : 0phx;
+        border-color: Classic.p.border;
+        background: pointer.pressed ? Classic.p.pressed : self.chosen || pointer.has-hover ? Classic.p.selected : transparent;
+        accessible-role: radio-button;
+        accessible-checked: self.chosen;
+        accessible-label: option;
+        accessible-action-default => { root.selected(i); }
+        Text {
+            text: option;
+            color: parent.chosen || pointer.has-hover ? Classic.p.selected-text : Classic.p.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        pointer := TouchArea { clicked => { root.selected(i); } }
+    }
+}
+
+component Bits inherits Screen {
+    in property <[KeyCell]> bits;
+    callback activate(int);
+    private property <length> group-gap: Classic.s.bit-group;
+    private property <length> inset: Classic.s.bit-inset + Classic.s.bit-edge;
+    private property <length> cell-width: (self.width - 2 * inset - 3 * group-gap) / 32;
+    private property <length> start-y: (self.height - 2 * Classic.s.bit-h - Classic.s.bit-gap) / 2;
+    for row in 2: Rectangle {
+        height: Classic.s.bit-h;
+        y: root.start-y + row * (Classic.s.bit-h + Classic.s.bit-gap);
+        Text {
+            x: Classic.s.bit-inset; width: Classic.s.bit-edge - Classic.s.bit-pad;
+            text: 63 - row * 32;
+            font-size: Classic.s.small;
+            color: Classic.p.muted;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+        }
+        Text {
+            x: root.width - Classic.s.bit-inset - self.width; width: Classic.s.bit-edge - Classic.s.bit-pad;
+            text: 32 - row * 32;
+            font-size: Classic.s.small;
+            color: Classic.p.muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        for group in 3: Rectangle {
+            x: root.inset + (group + 1) * (8 * root.cell-width + root.group-gap) - root.group-gap / 2;
+            width: 1phx;
+            height: parent.height - 4px;
+            background: Classic.p.panel-border;
+        }
+    }
+    for bit in root.bits: Rectangle {
+        x: root.inset + bit.col * root.cell-width + floor(bit.col / 8) * root.group-gap;
+        y: root.start-y + bit.row * (Classic.s.bit-h + Classic.s.bit-gap);
+        width: root.cell-width;
+        height: Classic.s.bit-h;
+        visible: bit.enabled;
+        background: pointer.has-hover ? Classic.p.selected : transparent;
+        Text {
+            text: bit.label;
+            font-size: Classic.s.small;
+            color: pointer.has-hover ? Classic.p.selected-text : bit.active ? Classic.p.bit-on : Classic.p.bit-off;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        pointer := TouchArea { clicked => { root.activate(bit.command); } }
+    }
+}
+
+// Keep the text editor, selection and undo state alive during derived-result updates.
+component Editor inherits Rectangle {
+    in property <FieldSpec> field;
+    in property <int> paste-request;
+    callback edited(string);
+    callback accepted();
+    background: Classic.p.edit;
+    border-width: 1phx;
+    border-radius: Classic.s.radius;
+    border-color: input.has-focus ? Classic.p.edit-focus : Classic.p.border;
+    forward-focus: input;
+    changed paste-request => { if input.has-focus && !root.field.readonly { input.paste(); } }
+    Rectangle {
+        clip: true;
+        x: Classic.s.gap;
+        width: root.width - 2 * Classic.s.gap;
+        input := TextInput {
+            property <length> scroll;
+            x: min(0px, max(parent.width - self.width - self.text-cursor-width, -self.scroll));
+            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+            text: root.field.value;
+            read-only: root.field.readonly;
+            accessible-label: root.field.label;
+            single-line: true;
+            color: Classic.p.edit-text;
+            selection-background-color: Classic.p.selected;
+            selection-foreground-color: Classic.p.selected-text;
+            vertical-alignment: center;
+            cursor-position-changed(pos) => {
+                self.scroll = max(0px, min(pos.x, max(self.scroll, pos.x - parent.width + self.text-cursor-width)));
+            }
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(); }
+        }
+    }
+}
+
+component Choice inherits Rectangle {
+    in property <FieldSpec> field;
+    callback selected(int);
+    private property <int> current: field.selected;
+    background: Classic.p.edit;
+    border-width: 1phx;
+    border-radius: Classic.s.radius;
+    border-color: focus-scope.has-focus ? Classic.p.edit-focus : pointer.has-hover ? Classic.p.edit-hover : Classic.p.border;
+    accessible-role: combobox;
+    accessible-label: field.label;
+    accessible-value: field.options[field.selected];
+    accessible-expandable: true;
+    accessible-action-expand => { root.open(); }
+    forward-focus: focus-scope;
+    function open() {
+        focus-scope.focus();
+        root.current = root.field.selected;
+        popup.show();
+    }
+    Text {
+        x: Classic.s.gap;
+        width: root.width - 2 * Classic.s.gap - root.height;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        color: Classic.p.edit-text;
+        text: root.field.options[root.field.selected];
+        overflow: elide;
+    }
+    Text {
+        x: root.width - root.height;
+        width: root.height;
+        text: "▾";
+        color: Classic.p.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " || event.text == Key.F4 {
+                root.open();
+                return accept;
+            }
+            if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.selected(clamp(root.field.selected + (event.text == Key.DownArrow ? 1 : -1), 0, root.field.options.length - 1));
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea { clicked => { root.open(); } }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height;
+        width: root.width;
+        height: min(Classic.s.combo-list, root.field.options.length * Classic.s.combo-item) + 2px;
+        close-policy: close-on-click-outside;
+        forward-focus: popup-focus;
+        popup-focus := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    popup.close();
+                } else if event.text == Key.Return || event.text == " " {
+                    popup.close();
+                    root.selected(root.current);
+                } else if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    root.current = clamp(root.current + (event.text == Key.DownArrow ? 1 : -1), 0, root.field.options.length - 1);
+                } else {
+                    return reject;
+                }
+                return accept;
+            }
+            Rectangle {
+                background: Classic.p.edit;
+                border-width: 1phx;
+                border-color: Classic.p.edit-focus;
+                ScrollView {
+                    x: 1px; y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    content-y: min(0px, self.height - (root.current + 1) * Classic.s.combo-item);
+                    VerticalLayout {
+                        for option[i] in root.field.options: Rectangle {
+                            height: Classic.s.combo-item;
+                            background: touch.has-hover || i == root.current ? Classic.p.selected : transparent;
+                            Text {
+                                x: Classic.s.gap;
+                                width: parent.width - 2 * Classic.s.gap;
+                                text: option;
+                                color: touch.has-hover || i == root.current ? Classic.p.selected-text : Classic.p.edit-text;
+                                horizontal-alignment: left;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            touch := TouchArea {
+                                clicked => {
+                                    popup.close();
+                                    root.selected(i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 component FieldRow inherits Rectangle {
     in property <FieldSpec> field;
-    in property <color> foreground;
-    in property <color> muted;
-    callback text-edited(int, string);
-    callback selection-changed(int, int);
-    callback button-pressed(int);
+    in property <int> paste-request;
+    in property <bool> error;
+    in property <string> error-message;
+    callback edited(string);
+    callback selected(int);
+    callback activate(int);
+    callback accepted();
 
-    height: field.kind == 3 || field.kind == 4 ? 142px : field.kind == 2 ? 52px : 62px;
-    background: transparent;
+    if root.field.panel: Panel {}
+    if root.field.caption.w > 0px: Text {
+        x: root.field.caption.left - root.field.bounds.left;
+        y: root.field.caption.top - root.field.bounds.top;
+        width: root.field.caption.w;
+        height: root.field.caption.h;
+        text: root.field.label;
+        color: root.field.heading ? Classic.p.text : Classic.p.muted;
+        font-size: root.field.heading ? Classic.s.title : Classic.s.body;
+        font-weight: root.field.heading ? 600 : 400;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.field.kind == 0 || root.field.readonly: Editor {
+        field: root.field;
+        paste-request: root.paste-request;
+        edited(value) => { root.edited(value); }
+        accepted => { root.accepted(); }
+    }
+    if root.field.kind == 1: Choice {
+        field: root.field;
+        selected(index) => { root.selected(index); }
+    }
+    if root.field.kind == 2 && !root.field.note && !root.field.readonly && !root.field.panel: Readout {
+        value: root.error ? root.error-message : root.field.value;
+        error: root.error;
+        result: true;
+    }
+    if root.field.note: Text {
+        width: parent.width; height: parent.height;
+        text: root.field.value;
+        font-size: root.field.heading ? Classic.s.title : root.field.label == "" ? Classic.s.small : Classic.s.body;
+        color: root.field.heading ? Classic.p.text : Classic.p.muted;
+        font-weight: root.field.heading ? 600 : 400;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.field.kind == 3 || root.field.kind == 4: TextEdit {
+        width: parent.width; height: parent.height;
+        property <int> edit-paste: root.paste-request;
+        changed edit-paste => { if self.has-focus && !self.read-only { self.paste(); } }
+        text: root.field.value;
+        font-family: Classic.s.family;
+        font-size: Classic.s.body;
+        read-only: root.field.kind == 4;
+        edited(value) => { root.edited(value); }
+    }
+    if root.field.kind == 5: ButtonFace {
+        label: root.field.label;
+        face: root.field.face;
+        pressed => { root.activate(root.field.command); }
+    }
+}
 
-    VerticalLayout {
-        spacing: 3px;
+export struct MenuHeading {
+    title: string, left: length, w: length,
+}
 
-        if root.field.kind != 5: Text {
-            text: root.field.label;
-            color: root.muted;
-            font-size: 12px;
-            vertical-stretch: 0;
-        }
-
-        if root.field.kind == 1: ComboBox {
-            model: root.field.options;
-            current-index: root.field.selected;
-            selected => { root.selection-changed(root.field.id, self.current-index); }
-        }
-        if root.field.kind == 2: Text {
-            text: root.field.value;
-            color: root.foreground;
-            font-size: 15px;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if root.field.kind == 3 || root.field.kind == 4: TextEdit {
-            text: root.field.value;
-            read-only: root.field.kind == 4;
-            edited(value) => { root.text-edited(root.field.id, value); }
-        }
-        if root.field.kind == 5: Button {
-            text: root.field.label;
-            clicked => { root.button-pressed(root.field.command); }
-        }
-        if root.field.kind == 0: LineEdit {
-            text: root.field.value;
-            edited(value) => { root.text-edited(root.field.id, value); }
+component MenuList inherits Panel {
+    in property <[MenuEntry]> rows;
+    in property <int> active;
+    callback activate(int);
+    callback highlight(int);
+    height: layout.preferred-height;
+    TouchArea { clicked => {} }
+    layout := VerticalLayout {
+        padding: Classic.s.popup-edge;
+        for row[i] in root.rows: Rectangle {
+            height: row.separator ? Classic.s.popup-separator : Classic.s.popup-row;
+            border-radius: Classic.s.item-radius;
+            background: i == root.active && row.enabled ? Classic.p.selected : transparent;
+            property <color> ink: !row.enabled ? Classic.p.disabled : i == root.active ? Classic.p.selected-text : Classic.p.text;
+            if row.separator: Rectangle {
+                height: 1phx;
+                x: Classic.s.popup-check;
+                width: parent.width - self.x;
+                background: Classic.p.panel-border;
+            }
+            if !row.separator: HorizontalLayout {
+                property <color> ink: parent.ink;
+                Text {
+                    width: Classic.s.popup-check;
+                    text: row.checked ? "✓" : "";
+                    color: parent.ink;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: row.title;
+                    color: parent.ink;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: row.shortcut;
+                    color: Classic.p.muted;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                Text {
+                    width: Classic.s.popup-arrow;
+                    text: row.submenu ? "▸" : "";
+                    color: parent.ink;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea {
+                enabled: row.enabled && !row.separator;
+                moved => { root.highlight(i); }
+                clicked => { root.activate(i); }
+            }
         }
     }
 }
 
-component CalculatorKey inherits Rectangle {
-    in property <KeyCell> key;
-    in property <color> foreground;
-    in property <color> key-background;
-    in property <color> operator-background;
-    in property <color> memory-background;
-    in property <color> equals-background;
-    in property <color> key-border;
-    in property <color> disabled-background;
-    in property <color> disabled-text;
-    callback pressed();
-
-    background: key.style == 4 ? transparent
-        : !key.enabled ? disabled-background
-        : key.style == 2 ? equals-background
-        : key.style == 1 ? operator-background
-        : key.style == 3 ? memory-background
-        : key-background;
-    border-color: key.style == 4 ? transparent : key-border;
-    border-width: key.style == 4 ? 0px : 1px;
-    border-radius: 5px;
-
+component History inherits Panel {
+    in property <string> title;
+    in property <string> footer;
+    in property <string> lines;
     Text {
-        text: root.key.label;
-        color: root.key.enabled ? root.foreground : root.disabled-text;
-        font-size: 16px;
-        horizontal-alignment: center;
+        x: Classic.s.pad; y: Classic.s.pad;
+        width: root.width - 2 * Classic.s.pad;
+        height: Classic.s.history-title;
+        text: root.title;
+        font-size: Classic.s.small;
+        horizontal-alignment: left;
         vertical-alignment: center;
+        color: Classic.p.muted;
     }
-
-    TouchArea {
-        enabled: root.key.enabled && root.key.style != 4;
-        clicked => { root.pressed(); }
+    ScrollView {
+        x: Classic.s.pad; y: Classic.s.history-top;
+        width: root.width - 2 * Classic.s.pad;
+        height: root.height - self.y - Classic.s.history-bottom;
+        content-width: self.visible-width;
+        content-height: history-lines.preferred-height;
+        history-lines := Text {
+            x: 0px; y: 0px; width: parent.visible-width;
+            text: root.lines;
+            color: Classic.p.text;
+            font-size: Classic.s.small;
+            horizontal-alignment: left;
+            vertical-alignment: top;
+            wrap: word-wrap;
+        }
     }
-}
-
-component BitCell inherits Rectangle {
-    in property <KeyCell> bit;
-    in property <color> panel-background;
-    in property <color> panel-border;
-    in property <color> bit-on;
-    in property <color> bit-off;
-    callback pressed();
-
-    background: !bit.enabled ? transparent : bit.style == 1 ? bit-on : panel-background;
-    border-color: !bit.enabled ? transparent : panel-border;
-    border-width: !bit.enabled ? 0px : 1px;
-    border-radius: 2px;
-
     Text {
-        text: root.bit.label;
-        color: root.bit.style == 1 ? root.panel-background : root.bit-off;
-        font-size: 9px;
-        horizontal-alignment: center;
+        x: Classic.s.pad; y: root.height - Classic.s.pad - self.height;
+        width: root.width - 2 * Classic.s.pad;
+        height: Classic.s.history-footer;
+        text: root.footer;
+        font-size: Classic.s.small;
+        horizontal-alignment: left;
         vertical-alignment: center;
-    }
-
-    TouchArea {
-        enabled: root.bit.enabled;
-        clicked => { root.pressed(); }
+        color: Classic.p.muted;
     }
 }
 
 export component AppWindow inherits Window {
-    title: "Rustic Calc";
-    in property <bool> compact;
-    out property <length> client-width: compact ? 400px : 760px;
-    out property <length> client-height: compact ? 532px : 760px;
-    out property <length> client-min-width: compact ? 360px : 500px;
-    out property <length> client-min-height: compact ? 510px : 560px;
+    in property <string> app-title;
+    title: app-title;
+    in property <int> mode-index;
+    in property <length> client-width;
+    in property <length> client-height;
+    in property <length> menu-height;
     preferred-width: client-width;
     preferred-height: client-height;
-    min-width: client-min-width;
-    min-height: client-min-height;
 
-    in property <[string]> mode-options;
-    in-out property <int> mode-index;
-    in property <[string]> language-options;
-    in-out property <int> language-index;
-    in property <[string]> theme-options;
-    in-out property <int> theme-index;
-    in property <string> section-title;
+    default-font-family: Classic.s.family;
+    default-font-size: Classic.s.body;
+    background: Classic.p.top;
+    Rectangle { background: @linear-gradient(180deg, Classic.p.top, Classic.p.bottom); }
+    forward-focus: keyboard;
+
+    in property <[MenuHeading]> headings;
+    in property <[MenuEntry]> menu-rows;
+    in property <[MenuEntry]> submenu-rows;
+    in-out property <int> active-menu: -1;
+    in-out property <int> active-row: -1;
+    in-out property <int> child-row: -1;
+    in property <length> menu-width;
+    in property <length> submenu-width;
+    in property <length> submenu-top;
+
     in property <string> expression;
     in property <string> display;
+    in property <bool> display-error;
+    in property <bool> binary;
     in property <string> status-text;
-    in property <bool> status-error;
+    in property <string> unit-error;
+    in property <BoxSpec> status-area;
     in property <[FieldSpec]> fields;
     in property <[KeyCell]> keys;
     in property <[KeyCell]> secondary-keys;
     in property <[KeyCell]> bit-keys;
-    in property <string> history-text;
-    in property <bool> grouping;
+    in property <bool> form;
     in property <bool> show-history;
-    in property <string> grouping-label;
-    in property <string> history-label;
+    in property <string> history-text;
+    in property <string> history-title;
+    in property <string> history-footer;
     in property <bool> show-about;
-    in property <string> about-button-label;
-    in property <string> about-title;
-    in property <string> about-app-text;
+    in property <bool> show-help;
+    in property <string> dialog-title;
+    in property <string> dialog-text;
     in property <string> close-label;
-    in property <color> window-background: #eaf1f8;
-    in property <color> panel-background: #f8fbfe;
-    in property <color> panel-border: #b8c8d8;
-    in property <color> foreground: #1e2832;
-    in property <color> muted: #5a6978;
-    in property <color> accent: #d99a36;
-    in property <color> key-background: #f7fafd;
-    in property <color> operator-background: #e8f1f9;
-    in property <color> memory-background: #edf3f8;
-    in property <color> equals-background: #f5b84c;
-    in property <color> key-border: #becddc;
-    in property <color> disabled-background: #e0e8f1;
-    in property <color> disabled-text: #919dab;
-    in property <color> bit-on: #1c568c;
-    in property <color> bit-off: #788c9e;
+    in property <Face> close-face;
+    private property <bool> sidebar: root.form || root.mode-index == 3;
+    private property <bool> programmer: root.bit-keys.length > 0;
+    private property <bool> scientific: root.secondary-keys.length > 0;
+    private property <int> paste-request;
+    private property <bool> dialog: show-about || show-help;
+    private property <length> keypad-left: root.form ? Classic.s.margin
+        : root.programmer ? Classic.s.margin + Classic.s.base-w + Classic.s.column-gap
+        : (root.width - Classic.s.grid-w - (root.scientific ? Classic.s.grid-w + Classic.s.column-gap : 0px)) / 2;
+    private property <length> grid-top: root.sidebar ? root.height - Classic.s.margin - Classic.s.grid-h
+        : root.menu-height + Classic.s.margin + Classic.s.screen-h + Classic.s.gap + (root.programmer ? Classic.s.bits-h + Classic.s.gap : 0px);
 
-    callback request-mode(int);
-    callback request-language(int);
-    callback request-theme(int);
     callback request-field-text(int, string);
     callback request-field-selection(int, int);
     callback request-action(int);
-    callback request-about(bool);
-    callback request-grouping(bool);
-    callback request-history(bool);
+    callback request-menu(int);
+    callback request-row(int, bool);
+    callback request-close();
     callback request-keyboard(string, bool) -> bool;
 
-    background: window-background;
+    // Use the active Slint backend's clipboard, including for non-editor commands.
+    clipboard := TextInput { visible: false; }
+    public function focus-calculator() { keyboard.focus(); }
+    public function copy-result(value: string) {
+        clipboard.text = value;
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.text = "";
+    }
+    public function paste-text() -> string {
+        if root.fields.length > 0 && !root.scientific && !root.programmer {
+            root.paste-request += 1;
+            return "";
+        }
+        clipboard.text = "";
+        clipboard.paste();
+        return clipboard.text;
+    }
 
-    FocusScope {
+    keyboard := FocusScope {
         width: parent.width;
         height: parent.height;
-
-        VerticalLayout {
-            padding: root.compact ? 10px : 14px;
-            spacing: root.compact ? 6px : 10px;
-
-            HorizontalLayout {
-                spacing: 6px;
-                ComboBox {
-                    model: root.mode-options;
-                    current-index: root.mode-index;
-                    horizontal-stretch: 2;
-                    min-width: 0px;
-                    selected => { root.request-mode(self.current-index); }
-                }
-                Button {
-                    text: root.about-button-label;
-                    clicked => { root.request-about(true); }
+        if root.keys.length > 0: Rectangle {
+            if root.sidebar: History {
+                x: root.keypad-left;
+                y: root.menu-height + Classic.s.margin;
+                width: Classic.s.grid-w;
+                height: root.grid-top - Classic.s.sidebar-h - 2 * Classic.s.gap - self.y;
+                title: root.history-title;
+                lines: root.history-text;
+                footer: root.history-footer;
+            }
+            Readout {
+                x: root.sidebar ? root.keypad-left : Classic.s.margin;
+                y: root.sidebar ? root.grid-top - Classic.s.gap - self.height : root.menu-height + Classic.s.margin;
+                width: root.sidebar ? Classic.s.grid-w : root.width - Classic.s.margin * 2;
+                height: root.sidebar ? Classic.s.sidebar-h : Classic.s.screen-h;
+                value: root.display;
+                expression: root.expression;
+                error: root.display-error;
+                binary: root.binary;
+            }
+            if root.programmer: Bits {
+                x: Classic.s.margin;
+                y: root.grid-top - Classic.s.gap - Classic.s.bits-h;
+                width: root.width - 2 * Classic.s.margin;
+                height: Classic.s.bits-h;
+                bits: root.bit-keys;
+                activate(command) => { keyboard.focus(); root.request-action(command); }
+            }
+            if root.scientific || root.programmer: Rectangle {
+                property <length> half: (Classic.s.grid-h - Classic.s.column-gap) / 2;
+                for field[i] in root.fields: Selector {
+                    x: root.programmer ? Classic.s.margin : root.keypad-left;
+                    y: root.grid-top + i * (parent.half + Classic.s.column-gap);
+                    width: root.programmer ? Classic.s.base-w : Classic.s.grid-w;
+                    height: root.programmer ? parent.half : Classic.s.grid-h - Classic.s.scientific-h - Classic.s.tight;
+                    field: field;
+                    vertical: root.programmer;
+                    selected(index) => { keyboard.focus(); root.request-field-selection(field.id, index); }
                 }
             }
+            Keypad {
+                x: root.keypad-left;
+                y: root.grid-top + Classic.s.grid-h - self.height;
+                width: root.programmer ? Classic.s.wide-w : Classic.s.grid-w;
+                height: root.scientific ? Classic.s.scientific-h : Classic.s.grid-h;
+                keys: root.keys;
+                activate(command) => { keyboard.focus(); root.request-action(command); }
+            }
+            if root.scientific: Keypad {
+                x: root.keypad-left + Classic.s.grid-w + Classic.s.column-gap;
+                y: root.grid-top;
+                width: Classic.s.grid-w;
+                height: Classic.s.grid-h;
+                keys: root.secondary-keys;
+                activate(command) => { keyboard.focus(); root.request-action(command); }
+            }
+        }
+        if !root.programmer && !root.scientific: Rectangle {
+            y: root.menu-height;
+            height: root.height - self.y;
+            for field in root.fields: FieldRow {
+                x: field.bounds.left;
+                y: field.bounds.top;
+                width: field.bounds.w;
+                height: field.bounds.h;
+                field: field;
+                paste-request: root.paste-request;
+                error: root.unit-error != "" && field.kind == 2 && !field.note && !field.panel;
+                error-message: root.unit-error;
+                edited(value) => { root.request-field-text(field.id, value); }
+                selected(index) => { root.request-field-selection(field.id, index); }
+                activate(command) => { root.request-action(command); }
+                accepted => { root.request-keyboard(Key.Return, false); }
+            }
+            if root.status-text != "": Text {
+                x: root.status-area.left;
+                y: root.status-area.top;
+                width: root.status-area.w;
+                height: root.status-area.h;
+                text: root.status-text;
+                color: Classic.p.error;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
 
-            HorizontalLayout {
-                spacing: 6px;
-                ComboBox {
-                    model: root.language-options;
-                    current-index: root.language-index;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    selected => { root.request-language(self.current-index); }
+        if root.show-history && !root.sidebar && root.keys.length > 0: Rectangle {
+            TouchArea { clicked => { root.request-close(); } }
+            History {
+                x: root.width - self.width - Classic.s.margin;
+                y: root.menu-height + Classic.s.margin;
+                width: Classic.s.grid-w;
+                height: Classic.s.history-height;
+                title: root.history-title;
+                lines: root.history-text;
+                TouchArea { clicked => { root.request-close(); } }
+            }
+        }
+
+        if root.active-menu >= 0: TouchArea { clicked => { root.request-menu(-1); } }
+        Rectangle {
+            y: 0px;
+            height: root.menu-height;
+            background: Classic.p.panel;
+            Rectangle {
+                height: 1phx;
+                y: root.menu-height - self.height;
+                background: Classic.p.panel-border;
+            }
+            for heading[i] in root.headings: Rectangle {
+                x: heading.left;
+                width: heading.w;
+                height: root.menu-height - 1phx - 2 * Classic.s.menu-foot;
+                border-radius: Classic.s.item-radius;
+                background: pointer.has-hover || root.active-menu == i ? Classic.p.selected : transparent;
+                accessible-role: button;
+                accessible-label: heading.title;
+                accessible-action-default => { root.request-menu(i); }
+                Text {
+                    text: heading.title;
+                    color: Classic.p.text;
+                    font-size: Classic.s.body;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
-                ComboBox {
-                    model: root.theme-options;
-                    current-index: root.theme-index;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    selected => { root.request-theme(self.current-index); }
+                pointer := TouchArea {
+                    moved => { if root.active-menu >= 0 && root.active-menu != i { root.request-menu(i); } }
+                    clicked => { root.request-menu(root.active-menu == i ? -1 : i); }
                 }
             }
-
-            HorizontalLayout {
-                spacing: 10px;
-                CheckBox {
-                    text: root.grouping-label;
-                    checked: root.grouping;
-                    toggled => { root.request-grouping(self.checked); }
-                }
-                CheckBox {
-                    text: root.history-label;
-                    checked: root.show-history;
-                    toggled => { root.request-history(self.checked); }
-                }
+        }
+        if root.active-menu >= 0: Rectangle {
+            menu := MenuList {
+                x: min(root.headings[root.active-menu].left, root.width - self.width);
+                y: root.menu-height;
+                width: min(root.width, root.menu-width);
+                rows: root.menu-rows;
+                active: root.active-row;
+                highlight(i) => { root.active-row = i; root.child-row = -1; }
+                activate(i) => { root.request-row(i, false); }
             }
-
-            if root.show-history && !root.show-about && root.history-text != "": TextEdit {
-                text: root.history-text;
-                read-only: true;
-                height: root.compact ? 64px : 86px;
+            if root.child-row >= 0 && root.active-row >= 0 && root.menu-rows[root.active-row].submenu: MenuList {
+                x: min(menu.x + menu.width, root.width - self.width);
+                y: min(root.menu-height + root.submenu-top, root.height - self.height);
+                width: min(root.width, root.submenu-width);
+                rows: root.submenu-rows;
+                active: root.child-row;
+                highlight(i) => { root.child-row = i; }
+                activate(i) => { root.request-row(i, true); }
             }
+        }
 
-            if root.show-about: VerticalLayout {
-                vertical-stretch: 1;
-                spacing: 10px;
-                Rectangle {
-                    background: root.panel-background;
-                    border-color: root.panel-border;
-                    border-width: 1px;
-                    border-radius: 5px;
+        if root.dialog: Rectangle {
+            background: Classic.p.panel;
+            TouchArea { clicked => {} }
+            VerticalLayout {
+                padding: Classic.s.margin;
+                spacing: Classic.s.gap;
+                Text {
+                    text: root.dialog-title;
+                    color: Classic.p.text;
+                    font-size: Classic.s.title;
+                    font-weight: 600;
+                    vertical-stretch: 0;
+                }
+                ScrollView {
                     vertical-stretch: 1;
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-                        Text {
-                            text: root.about-title;
-                            color: root.foreground;
-                            font-size: 19px;
-                            vertical-stretch: 0;
-                        }
-                        Text {
-                            text: root.about-app-text;
-                            color: root.muted;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                            vertical-stretch: 0;
-                        }
-                        // Isolate the upstream attribution from the layout so a
-                        // topmost hit target can cover it without changing its
-                        // size or participating in the layout twice.
-                        Rectangle {
-                            background: transparent;
-                            vertical-stretch: 1;
-
-                            about-slint := AboutSlint {
-                                width: parent.width;
-                                height: parent.height;
-                            }
-                            // AboutSlint's own full-size TouchArea calls
-                            // Platform.open-url. Keep its attribution visible,
-                            // but swallow clicks in a later sibling.
-                            about-slint-input-shield := TouchArea {
-                                width: parent.width;
-                                height: parent.height;
-                                clicked => {}
-                            }
-                        }
+                    content-width: self.visible-width;
+                    content-height: dialog-body.preferred-height;
+                    dialog-body := Text {
+                        x: 0px; y: 0px; width: parent.visible-width;
+                        text: root.dialog-text;
+                        color: Classic.p.text;
+                        font-size: Classic.s.body;
+                        wrap: word-wrap;
+                        vertical-alignment: top;
                     }
                 }
-                Button {
-                    text: root.close-label;
-                    clicked => { root.request-about(false); }
+                if root.show-about: Rectangle {
+                    height: 140px;
+                    about-slint := AboutSlint { width: parent.width; height: parent.height; }
+                    // Attribution stays visible and offline.
+                    about-slint-input-shield := TouchArea { width: parent.width; height: parent.height; clicked => {} }
                 }
-            }
-
-            if !root.show-about: VerticalLayout {
-                vertical-stretch: 1;
-                spacing: 10px;
-
-                if !root.compact: Text {
-                    text: root.section-title;
-                    color: root.foreground;
-                    font-size: 19px;
-                    vertical-stretch: 0;
-                }
-
-                if root.display != "" || root.expression != "": Rectangle {
-                    height: root.compact ? 72px : 82px;
-                    background: root.panel-background;
-                    border-color: root.panel-border;
-                    border-width: 1px;
-                    border-radius: 5px;
-
-                    VerticalLayout {
-                        padding: 8px;
-                        spacing: 2px;
-                        Text {
-                            text: root.expression;
-                            color: root.muted;
-                            font-size: 12px;
-                            horizontal-alignment: right;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: root.display;
-                            color: root.foreground;
-                            font-size: 28px;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                }
-
-                if root.status-text != "": Text {
-                    text: root.status-text;
-                    color: root.status-error ? #a4322a : root.muted;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                    vertical-stretch: 0;
-                }
-
-                if root.bit-keys.length > 0: GridLayout {
-                    height: 42px;
-                    spacing: 1px;
-                    for bit in root.bit-keys: BitCell {
-                        bit: bit;
-                        panel-background: root.panel-background;
-                        panel-border: root.panel-border;
-                        bit-on: root.bit-on;
-                        bit-off: root.bit-off;
-                        row: bit.row;
-                        col: bit.col;
-                        pressed => { root.request-action(bit.command); }
-                    }
-                }
-
-                // Keep the angle or base and word-size selectors in view above the keypad.
-                if root.fields.length > 0 && root.keys.length > 0: HorizontalLayout {
-                    spacing: 10px;
-                    vertical-stretch: 0;
-                    for field in root.fields: FieldRow {
-                        field: field;
-                        horizontal-stretch: 1;
-                        foreground: root.foreground;
-                        muted: root.muted;
-                        selection-changed(id, index) => { root.request-field-selection(id, index); }
-                    }
-                }
-
-                if root.fields.length > 0 && root.keys.length == 0: ScrollView {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        spacing: 7px;
-                        for field in root.fields: FieldRow {
-                            field: field;
-                            foreground: root.foreground;
-                            muted: root.muted;
-                            text-edited(id, value) => { root.request-field-text(id, value); }
-                            selection-changed(id, index) => { root.request-field-selection(id, index); }
-                            button-pressed(command) => { root.request-action(command); }
-                        }
-                    }
-                }
-
-                if root.keys.length > 0 && root.secondary-keys.length > 0: HorizontalLayout {
-                    spacing: 10px;
-                    GridLayout {
-                        spacing: 6px;
-                        horizontal-stretch: 1;
-                        vertical-stretch: 3;
-                        for key in root.keys: CalculatorKey {
-                            key: key;
-                            foreground: root.foreground;
-                            key-background: root.key-background;
-                            operator-background: root.operator-background;
-                            memory-background: root.memory-background;
-                            equals-background: root.equals-background;
-                            key-border: root.key-border;
-                            disabled-background: root.disabled-background;
-                            disabled-text: root.disabled-text;
-                            row: key.row;
-                            col: key.col;
-                            rowspan: key.row_span;
-                            colspan: key.col_span;
-                            pressed => { root.request-action(key.command); }
-                        }
-                    }
-                    GridLayout {
-                        spacing: 6px;
-                        horizontal-stretch: 1;
-                        vertical-stretch: 3;
-                        for key in root.secondary-keys: CalculatorKey {
-                            key: key;
-                            foreground: root.foreground;
-                            key-background: root.key-background;
-                            operator-background: root.operator-background;
-                            memory-background: root.memory-background;
-                            equals-background: root.equals-background;
-                            key-border: root.key-border;
-                            disabled-background: root.disabled-background;
-                            disabled-text: root.disabled-text;
-                            row: key.row;
-                            col: key.col;
-                            rowspan: key.row_span;
-                            colspan: key.col_span;
-                            pressed => { root.request-action(key.command); }
-                        }
-                    }
-                }
-
-                if root.keys.length > 0 && root.secondary-keys.length == 0: GridLayout {
-                    spacing: 6px;
-                    vertical-stretch: 3;
-                    for key in root.keys: CalculatorKey {
-                        key: key;
-                        foreground: root.foreground;
-                        key-background: root.key-background;
-                        operator-background: root.operator-background;
-                        memory-background: root.memory-background;
-                        equals-background: root.equals-background;
-                        key-border: root.key-border;
-                        disabled-background: root.disabled-background;
-                        disabled-text: root.disabled-text;
-                        row: key.row;
-                        col: key.col;
-                        rowspan: key.row_span;
-                        colspan: key.col_span;
-                        pressed => { root.request-action(key.command); }
-                    }
+                ButtonFace {
+                    height: Classic.s.key-h;
+                    label: root.close-label;
+                    face: root.close-face;
+                    pressed => { root.request-close(); }
                 }
             }
         }
 
         key-pressed(event) => {
-            if event.text == Key.Return {
-                if root.request-keyboard("@enter", event.modifiers.control) { accept } else { reject }
-            } else if event.text == Key.Backspace {
-                if root.request-keyboard("@backspace", event.modifiers.control) { accept } else { reject }
-            } else if event.text == Key.Delete {
-                if root.request-keyboard("@delete", event.modifiers.control) { accept } else { reject }
-            } else if event.text == Key.Escape {
-                if root.request-keyboard("@escape", event.modifiers.control) { accept } else { reject }
-            } else if event.text == Key.F2 {
-                if root.request-keyboard("@f2", event.modifiers.control) { accept } else { reject }
-            } else {
-                if root.request-keyboard(event.text, event.modifiers.control) { accept } else { reject }
-            }
+            if root.request-keyboard(event.text, event.modifiers.control) { accept } else { reject }
         }
     }
 }

@@ -113,6 +113,10 @@ impl View for ScientificView {
         }
     }
 
+    fn history(&self) -> &[String] {
+        self.session.history()
+    }
+
     fn display(&self, shared: &Shared) -> String {
         self.session.display(shared.lang, shared.grouping)
     }

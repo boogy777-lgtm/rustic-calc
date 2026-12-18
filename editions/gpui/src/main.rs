@@ -23,78 +23,94 @@ use rustic_calc_app::coordinate_session::{
 use rustic_calc_app::date::{
     DateError, DateField, DateMode, DateOperation, DateOutcome, DateSession,
 };
-use rustic_calc_app::engine::{Mode, StatsState, WorksheetKind};
+use rustic_calc_app::engine::{Mode, StatsState, WorksheetKind, format_number};
 use rustic_calc_app::i18n::Lang;
 use rustic_calc_app::keypad::{
     ArithmeticSession, KeyInput, ProgrammerSession, action_for_char, action_for_key,
     apply_statistics,
 };
 use rustic_calc_app::startup::{self, LaunchOptions, ThemeMode};
-use rustic_calc_app::unit_session::{
-    ConversionResult, DcsLoopError, UnitField, UnitIndex, UnitSession,
-};
+use rustic_calc_app::unit_session::{ConversionResult, UnitField, UnitIndex, UnitSession};
 use rustic_calc_app::units::{CategoryId, Date};
 use rustic_calc_app::worksheet::{WorksheetField, WorksheetSession};
 use text_input::{InputEdit, TextEditState};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
+#[allow(dead_code)]
+#[path = "../../../src/ui/classic.rs"]
+mod classic;
 #[path = "../../../src/ui/content_scale.rs"]
 mod content_scale;
-#[allow(dead_code)]
-#[path = "../../../src/ui/metrics.rs"]
-mod metrics;
+use classic::{Command, color, metrics, palette};
+use palette::Palette;
+mod controls;
+use controls::{classic_button, fit_font, text_width, tint};
+mod editor;
+use editor::{InputLayout, input_editor};
+mod forms;
+mod menu;
 mod text_input;
 mod windows_capture;
 
 // GPUI applies the monitor scale to logical pixels. Express layout, key
 // targets and text in rem so the same correction reaches all three.
 const BASE_REM: f32 = 16.0;
-const OUTER_PAD: f32 = metrics::GAP_SECTION;
-const DISPLAY_PAD_X: f32 = 14.0;
 
 fn dp(value: f32) -> gpui::Rems {
     gpui::rems(value / BASE_REM)
 }
 
 fn preferred_size(mode: Mode, monitor: f32) -> gpui::Size<Pixels> {
-    let (width, height) = match mode {
-        Mode::Standard => (360.0, 480.0),
-        Mode::Statistics => (396.0, 520.0),
-        Mode::Scientific => (460.0, 700.0),
-        Mode::Programmer => (720.0, 728.0),
-        _ => (820.0, 780.0),
-    };
+    let scale = content_scale::physical_scale(monitor);
+    let (width, height) = classic::client_size(mode, scale);
     let zoom = content_scale::logical_scale(monitor);
     size(px(width * zoom), px(height * zoom))
 }
 
-fn compact_mode(mode: Mode) -> bool {
-    matches!(
-        mode,
-        Mode::Standard | Mode::Scientific | Mode::Statistics | Mode::Programmer
+// A fresh window should follow the menu measured on the destination display.
+// Preserve extra room added by the user when moving a resized window.
+fn rescaled_client(
+    mode: Mode,
+    client: gpui::Size<Pixels>,
+    from: f32,
+    to: f32,
+) -> gpui::Size<Pixels> {
+    let old = preferred_size(mode, from);
+    let next = preferred_size(mode, to);
+    let ratio = content_scale::logical_scale(to) / content_scale::logical_scale(from);
+    let axis = |actual: Pixels, initial: Pixels, target: Pixels| {
+        if ((actual - initial) * from).abs() <= px(1.) {
+            target
+        } else {
+            actual * ratio
+        }
+    };
+    size(
+        axis(client.width, old.width, next.width),
+        axis(client.height, old.height, next.height),
     )
 }
 
 fn track_dpi(window: &mut Window, cx: &mut Context<GpuiCalc>) {
-    let mut zoom = content_scale::logical_scale(window.scale_factor());
-    window.set_rem_size(px(BASE_REM * zoom));
-    // Keep a user-resized client in design units. Ordinary resizes must not
-    // snap the window back to the mode's initial size.
-    let mut client = window.viewport_size().map(|n| (n / px(zoom)).round());
-    cx.observe_window_bounds(window, move |_, window, _| {
-        let next = content_scale::logical_scale(window.scale_factor());
+    let mut monitor = window.scale_factor();
+    window.set_rem_size(px(BASE_REM * content_scale::logical_scale(monitor)));
+    let mut client = window.viewport_size();
+    cx.observe_window_bounds(window, move |view, window, cx| {
+        let next = window.scale_factor();
         let resizable = !window.is_maximized() && !window.is_fullscreen();
-        if next != zoom {
-            zoom = next;
-            window.set_rem_size(px(BASE_REM * zoom));
+        if next != monitor {
+            client = rescaled_client(view.mode, client, monitor, next);
+            monitor = next;
+            window.set_rem_size(px(BASE_REM * content_scale::logical_scale(monitor)));
             if resizable {
-                window.resize(client.map(|n| px(n * zoom)));
+                window.resize(client);
             }
+            cx.notify();
         } else if resizable {
             let viewport = window.viewport_size();
             if viewport.width > px(0.) && viewport.height > px(0.) {
-                client = viewport.map(|n| (n / px(zoom)).round());
+                client = viewport;
             }
         }
     })
@@ -104,20 +120,6 @@ fn track_dpi(window: &mut Window, cx: &mut Context<GpuiCalc>) {
 struct Selection {
     range: Range<usize>,
     reversed: bool,
-}
-
-struct InputLayout {
-    bounds: [Option<Bounds<Pixels>>; 28],
-    lines: [Option<gpui::ShapedLine>; 28],
-}
-
-impl Default for InputLayout {
-    fn default() -> Self {
-        Self {
-            bounds: std::array::from_fn(|_| None),
-            lines: std::array::from_fn(|_| None),
-        }
-    }
 }
 
 impl Default for Selection {
@@ -185,7 +187,10 @@ struct GpuiCalc {
     input_layout: Rc<RefCell<InputLayout>>,
     selecting_input: Option<InputTarget>,
     show_coordinate_help: bool,
-    show_menu: bool,
+    sidebar: StatsState,
+    form_ui: forms::FormUi,
+    menu: Option<menu::OpenMenu>,
+    show_history: bool,
 }
 
 impl GpuiCalc {
@@ -194,7 +199,7 @@ impl GpuiCalc {
             mode: options.mode,
             lang: options.lang,
             theme: options.theme,
-            grouping: false,
+            grouping: classic::DEFAULT_GROUPING,
             arithmetic: [ArithmeticSession::new(false), ArithmeticSession::new(true)],
             programmer: ProgrammerSession::new(),
             stats: StatsState::new(),
@@ -215,12 +220,17 @@ impl GpuiCalc {
             input_layout: Rc::new(RefCell::new(InputLayout::default())),
             selecting_input: None,
             show_coordinate_help: false,
-            show_menu: false,
+            sidebar: StatsState::new(),
+            form_ui: Default::default(),
+            menu: None,
+            show_history: classic::DEFAULT_HISTORY,
         }
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window) {
-        self.show_menu = false;
+        self.menu = None;
+        self.form_ui = Default::default();
+        self.show_history = classic::DEFAULT_HISTORY;
         let monitor = window.scale_factor();
         let target = preferred_size(mode, monitor);
         if target != preferred_size(self.mode, monitor)
@@ -239,6 +249,7 @@ impl GpuiCalc {
     }
 
     fn toggle_coordinate_help(&mut self) {
+        self.form_ui = Default::default();
         self.show_coordinate_help = !self.show_coordinate_help;
         self.selecting_input = None;
         if self.show_coordinate_help {
@@ -322,23 +333,10 @@ impl GpuiCalc {
         target: InputTarget,
         point: Point<Pixels>,
     ) -> Option<usize> {
-        let index = input_index(target);
-        let layout = self.input_layout.borrow();
-        let bounds = layout.bounds[index]?;
-        let line = layout.lines[index].as_ref()?;
         let text = self.input_text(target)?;
-        let x = if point.x < bounds.left() {
-            px(0.)
-        } else if point.x > bounds.right() {
-            bounds.size.width
-        } else {
-            point.x - bounds.left()
-        };
-        Some(text_input::clamp_utf8_offset(
-            text,
-            line.closest_index_for_x(x),
-            false,
-        ))
+        let layout = self.input_layout.borrow();
+        let byte = layout.lines[input_index(target)].as_ref()?.index_at(point);
+        Some(text_input::clamp_utf8_offset(text, byte, false))
     }
 
     fn visible_inputs(&self) -> Vec<InputTarget> {
@@ -375,6 +373,7 @@ impl GpuiCalc {
                         .fields()
                         .iter()
                         .copied()
+                        .filter(|field| *field != session.target())
                         .map(InputTarget::Worksheet)
                         .collect()
                 })
@@ -439,19 +438,64 @@ impl GpuiCalc {
                     current,
                 );
             }
-            Mode::DateCalculation => {
-                if matches!(action, Action::Calculate) {
-                    self.date.calculate();
+            Mode::DateCalculation if matches!(action, Action::Calculate) => self.date.calculate(),
+            Mode::Worksheet(_) if matches!(action, Action::Calculate) => {
+                if let Some(session) = self.active_worksheet_mut() {
+                    let _ = session.calculate();
                 }
+            }
+            Mode::Coordinates if matches!(action, Action::Calculate) => {
+                let _ = self.coordinates.calculate();
+            }
+            mode if classic::has_sidebar(mode) => {
+                let current = self.sidebar.current_value();
+                apply_statistics(
+                    action,
+                    self.lang,
+                    &mut self.sidebar,
+                    &mut self.memory,
+                    current,
+                );
             }
             _ => {}
         }
     }
 
+    fn result_text(&self) -> String {
+        match self.mode {
+            Mode::Standard | Mode::Scientific => {
+                let index = arithmetic_index(self.mode).expect("arithmetic mode has a session");
+                self.arithmetic[index].display(self.lang, self.grouping)
+            }
+            Mode::Programmer => self.programmer.display(self.lang),
+            Mode::Statistics => {
+                rustic_calc_app::i18n::runtime_error(self.lang, &self.stats.display())
+            }
+            Mode::DateCalculation => self.date_result_text(),
+            Mode::UnitConversion => match self.units.conversion_result() {
+                ConversionResult::Value(value) => format_number(value, self.grouping),
+                _ => String::new(),
+            },
+            Mode::Worksheet(_) => self
+                .active_worksheet()
+                .and_then(|session| session.formatted_result(self.grouping))
+                .unwrap_or_default(),
+            Mode::Coordinates => match self.coordinates.result() {
+                Some(Ok(point)) => {
+                    let text = rustic_calc_app::i18n::coordinates::text(self.lang);
+                    format!(
+                        "{}: {:.3}\r\n{}: {:.3}",
+                        text.northing, point.northing_m, text.easting, point.easting_m
+                    )
+                }
+                _ => String::new(),
+            },
+        }
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if self.show_menu && key.key == "escape" {
-            self.show_menu = false;
+        if self.handle_menu_key(key, window, cx) || self.handle_form_key(&key.key, cx) {
             cx.notify();
             cx.stop_propagation();
             return;
@@ -479,8 +523,14 @@ impl GpuiCalc {
                 }
                 return;
             }
-            if key.key.eq_ignore_ascii_case("c") && self.focused_input.is_some() {
-                self.copy_input_selection(cx);
+            let command = match key.key.as_str() {
+                "c" | "C" => Some(Command::Copy),
+                "v" | "V" => Some(Command::Paste),
+                "h" | "H" => Some(Command::History),
+                _ => None,
+            };
+            if let Some(command) = command {
+                self.dispatch_command(command, window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -488,14 +538,6 @@ impl GpuiCalc {
                 self.copy_input_selection(cx);
                 self.replace_input_selection("");
                 cx.notify();
-                cx.stop_propagation();
-                return;
-            }
-            if key.key.eq_ignore_ascii_case("v") && self.focused_input.is_some() {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.replace_input_selection(&text.replace(['\r', '\n'], ""));
-                    cx.notify();
-                }
                 cx.stop_propagation();
                 return;
             }
@@ -530,6 +572,18 @@ impl GpuiCalc {
             return;
         }
 
+        if key.key == "enter"
+            && matches!(
+                self.mode,
+                Mode::DateCalculation | Mode::Worksheet(_) | Mode::Coordinates
+            )
+        {
+            self.apply(Action::Calculate);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
         if self.focused_input.is_some() {
             if self.handle_input_key(key, cx) {
                 cx.stop_propagation();
@@ -549,7 +603,6 @@ impl GpuiCalc {
                 .and_then(|ch| action_for_char(self.mode, ch)),
         };
         if let Some(action) = action {
-            self.show_menu = false;
             self.apply(action);
             cx.notify();
             cx.stop_propagation();
@@ -563,51 +616,34 @@ impl GpuiCalc {
         let index = input_index(target);
         let text = self.input_text(target).unwrap_or_default().to_owned();
         let selection = &mut self.selections[index];
-        let cursor = selection.cursor().min(text.len());
+        let cursor = text_input::clamp_utf8_offset(&text, selection.cursor(), false);
         let shift = key.modifiers.shift;
+        let destination = match key.key.as_str() {
+            "left" if !shift && !selection.range.is_empty() => Some(selection.range.start),
+            "right" if !shift && !selection.range.is_empty() => Some(selection.range.end),
+            "left" => Some(previous_boundary(&text, cursor)),
+            "right" => Some(next_boundary(&text, cursor)),
+            "home" => Some(0),
+            "end" => Some(text.len()),
+            "up" | "down" if target == InputTarget::CoordinateDefinition => {
+                self.input_layout.borrow().lines[index]
+                    .as_ref()
+                    .map(|line| line.vertical_index(cursor, key.key == "down"))
+            }
+            _ => None,
+        };
+        if let Some(position) = destination {
+            let next = text_input::clamp_utf8_offset(&text, position, false);
+            if shift {
+                selection.select_to(next);
+            } else {
+                selection.move_to(next);
+            }
+            cx.notify();
+            return true;
+        }
+
         match key.key.as_str() {
-            "left" => {
-                let next = if selection.range.is_empty() {
-                    previous_boundary(&text, cursor)
-                } else if selection.reversed {
-                    selection.range.end
-                } else {
-                    selection.range.start
-                };
-                if shift {
-                    selection.select_to(next);
-                } else {
-                    selection.move_to(next);
-                }
-            }
-            "right" => {
-                let next = if selection.range.is_empty() {
-                    next_boundary(&text, cursor)
-                } else if selection.reversed {
-                    selection.range.start
-                } else {
-                    selection.range.end
-                };
-                if shift {
-                    selection.select_to(next);
-                } else {
-                    selection.move_to(next);
-                }
-            }
-            "home" => {
-                if shift {
-                    selection.select_to(0);
-                } else {
-                    selection.move_to(0);
-                }
-            }
-            "end" => {
-                if shift {
-                    selection.select_to(text.len());
-                } else {
-                    selection.move_to(text.len());
-                }
-            }
             "backspace" => {
                 if selection.range.is_empty() && cursor > 0 {
                     selection.range = previous_boundary(&text, cursor)..cursor;
@@ -620,18 +656,6 @@ impl GpuiCalc {
                 }
                 self.replace_input_selection("");
             }
-            "enter" => match self.mode {
-                Mode::DateCalculation => self.date.calculate(),
-                Mode::Worksheet(_) => {
-                    if let Some(session) = self.active_worksheet_mut() {
-                        let _ = session.calculate();
-                    }
-                }
-                Mode::Coordinates => {
-                    let _ = self.coordinates.calculate();
-                }
-                _ => return false,
-            },
             _ => {
                 if let Some(insert) = key
                     .key_char
@@ -657,8 +681,8 @@ impl GpuiCalc {
         let (start, end) = {
             let selection = &self.selections[index];
             (
-                selection.range.start.min(text.len()),
-                selection.range.end.min(text.len()),
+                text_input::clamp_utf8_offset(&text, selection.range.start, false),
+                text_input::clamp_utf8_offset(&text, selection.range.end, true),
             )
         };
         let mut updated = String::with_capacity(text.len() + insert.len());
@@ -679,10 +703,8 @@ impl GpuiCalc {
             return;
         };
         let range = &self.selections[input_index(target)].range;
-        if range.start < range.end && range.end <= text.len() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                text[range.clone()].to_owned(),
-            ));
+        if let Some(selected) = text.get(range.clone()).filter(|s| !s.is_empty()) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected.to_owned()));
         }
     }
 
@@ -725,10 +747,7 @@ impl GpuiCalc {
         &self,
         target: InputTarget,
         label: &'static str,
-        panel: gpui::Hsla,
-        ink: gpui::Hsla,
-        border: gpui::Hsla,
-        accent: gpui::Hsla,
+        p: &'static Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let index = input_index(target);
@@ -770,937 +789,11 @@ impl GpuiCalc {
             self.focus_handle.clone(),
             self.selecting_input == Some(target),
             self.input_layout.clone(),
-            panel,
-            ink,
-            border,
-            accent,
+            p,
             on_mouse_down,
             on_mouse_up,
             on_mouse_up_out,
         )
-    }
-
-    fn render_date(&self, dark: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.lang.text();
-        let (bg, panel, ink, muted, border, accent) = colors(dark);
-        let mut children = vec![self.render_input(
-            InputTarget::Date(DateField::From),
-            t.from,
-            panel,
-            ink,
-            border,
-            accent,
-            cx,
-        )];
-
-        match self.date.mode() {
-            DateMode::Difference => children.push(self.render_input(
-                InputTarget::Date(DateField::To),
-                t.to,
-                panel,
-                ink,
-                border,
-                accent,
-                cx,
-            )),
-            DateMode::Shift => {
-                for (field, label) in [
-                    (DateField::Years, t.years),
-                    (DateField::Months, t.months),
-                    (DateField::Days, t.days),
-                ] {
-                    children.push(self.render_input(
-                        InputTarget::Date(field),
-                        label,
-                        panel,
-                        ink,
-                        border,
-                        accent,
-                        cx,
-                    ));
-                }
-            }
-        }
-
-        let fields = div()
-            .grid()
-            .grid_cols(if self.date.mode() == DateMode::Shift {
-                2
-            } else {
-                1
-            })
-            .gap(dp(10.))
-            .children(children);
-        let mode_buttons = div()
-            .flex()
-            .gap(dp(8.))
-            .child(toggle_button(
-                t.date_diff_mode,
-                self.date.mode() == DateMode::Difference,
-                dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.date.set_mode(DateMode::Difference);
-                        this.clear_hidden_focus();
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(toggle_button(
-                t.date_shift_mode,
-                self.date.mode() == DateMode::Shift,
-                dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.date.set_mode(DateMode::Shift);
-                        this.clear_hidden_focus();
-                        cx.notify();
-                    },
-                ),
-            ));
-        let mut content = div().flex().flex_col().gap(dp(14.)).child(mode_buttons);
-
-        if self.date.mode() == DateMode::Shift {
-            content = content.child(
-                div()
-                    .flex()
-                    .gap(dp(8.))
-                    .child(toggle_button(
-                        t.add,
-                        self.date.operation() == DateOperation::Add,
-                        dark,
-                        cx.listener(
-                            |this: &mut Self,
-                             _: &MouseDownEvent,
-                             _: &mut Window,
-                             cx: &mut Context<Self>| {
-                                this.date.set_operation(DateOperation::Add);
-                                cx.notify();
-                            },
-                        ),
-                    ))
-                    .child(toggle_button(
-                        t.subtract,
-                        self.date.operation() == DateOperation::Subtract,
-                        dark,
-                        cx.listener(
-                            |this: &mut Self,
-                             _: &MouseDownEvent,
-                             _: &mut Window,
-                             cx: &mut Context<Self>| {
-                                this.date.set_operation(DateOperation::Subtract);
-                                cx.notify();
-                            },
-                        ),
-                    )),
-            );
-        }
-
-        content = content.child(fields).child(action_button(
-            t.calculate,
-            true,
-            dark,
-            cx.listener(
-                |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
-                    this.date.calculate();
-                    cx.notify();
-                },
-            ),
-        ));
-
-        if let Some(result) = self.date.result() {
-            let result_text = match result {
-                Ok(DateOutcome::Difference {
-                    years,
-                    months,
-                    weeks,
-                    days,
-                    total_days,
-                }) => format!(
-                    "{}\n{}: {total_days} {}",
-                    rustic_calc_app::i18n::date_parts(self.lang, years, months, weeks, days),
-                    t.diff_days,
-                    t.days_suffix
-                ),
-                Ok(DateOutcome::Shifted(date)) => {
-                    format!(
-                        "{}: {}",
-                        t.result_date,
-                        rustic_calc_app::units::format_date(date)
-                    )
-                }
-                Err(DateError::InvalidDate(_)) | Err(DateError::InvalidOffset(_)) => {
-                    t.invalid_date.to_owned()
-                }
-                Err(DateError::OutOfBounds) => t.date_out_of_bound.to_owned(),
-            };
-            content = content.child(
-                div()
-                    .p(dp(12.))
-                    .rounded_md()
-                    .bg(panel)
-                    .text_color(ink)
-                    .child(result_text),
-            );
-        }
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(dp(12.))
-            .bg(bg)
-            .child(div().text_size(dp(20.)).text_color(ink).child(t.date_title))
-            .child(div().text_color(muted).child(match self.lang {
-                Lang::Ru => "Tab / Shift+Tab · Enter: вычислить · Ctrl+1…0: режимы",
-                Lang::En => "Tab / Shift+Tab · Enter: calculate · Ctrl+1…0: modes",
-            }))
-            .child(content)
-            .into_any()
-    }
-
-    fn render_unit(&self, dark: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.lang.text();
-        let (bg, panel, ink, muted, border, accent) = colors(dark);
-        let categories = self
-            .units
-            .categories()
-            .iter()
-            .map(|category| {
-                let id = category.id;
-                toggle_button(
-                    rustic_calc_app::i18n::category(self.lang, category.name),
-                    self.units.category_id() == id,
-                    dark,
-                    cx.listener(
-                        move |this: &mut Self,
-                              _: &MouseDownEvent,
-                              _: &mut Window,
-                              cx: &mut Context<Self>| {
-                            let _ = this.units.select_category(id);
-                            this.clear_hidden_focus();
-                            cx.notify();
-                        },
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
-        let category_row = div().flex().flex_wrap().gap(dp(5.)).children(categories);
-        let category = self.units.category();
-        let units = &category.units;
-        let from_index = self.units.from_index().get();
-        let to_index = self.units.to_index().get();
-        let from_name = rustic_calc_app::i18n::unit(self.lang, units[from_index].name);
-        let to_name = rustic_calc_app::i18n::unit(self.lang, units[to_index].name);
-        let from_picker = unit_picker(
-            t.from,
-            from_name,
-            (from_index + units.len() - 1) % units.len(),
-            (from_index + 1) % units.len(),
-            dark,
-            cx,
-            |this, index| {
-                let _ = this.units.select_from(index);
-            },
-        );
-        let to_picker = unit_picker(
-            t.to,
-            to_name,
-            (to_index + units.len() - 1) % units.len(),
-            (to_index + 1) % units.len(),
-            dark,
-            cx,
-            |this, index| {
-                let _ = this.units.select_to(index);
-            },
-        );
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap(dp(12.))
-            .child(div().text_color(muted).child(t.unit_title))
-            .child(category_row)
-            .child(from_picker)
-            .child(to_picker)
-            .child(self.render_input(
-                InputTarget::Unit(UnitField::Value),
-                from_name,
-                panel,
-                ink,
-                border,
-                accent,
-                cx,
-            ));
-
-        let conversion = match self.units.conversion_result() {
-            ConversionResult::Empty => "—".to_owned(),
-            ConversionResult::InvalidInput => t.field_number.to_owned(),
-            ConversionResult::Value(value) => {
-                rustic_calc_app::engine::format_number(value, self.grouping)
-            }
-        };
-        content = content.child(
-            div()
-                .p(dp(10.))
-                .rounded_md()
-                .bg(panel)
-                .text_color(ink)
-                .child(format!("{}: {conversion}", t.result_date)),
-        );
-
-        if let Some(loop_result) = self.units.dcs_loop_result() {
-            let loop_content = match loop_result {
-                Ok(value) => format!(
-                    "R: {} Ω · P: {} W · E24: {} Ω · I: {} mA · ≥ {} W",
-                    rustic_calc_app::engine::format_number(value.resistance, self.grouping),
-                    rustic_calc_app::engine::format_number(value.power, self.grouping),
-                    rustic_calc_app::engine::format_number(
-                        value.standard_resistance,
-                        self.grouping
-                    ),
-                    rustic_calc_app::engine::format_number(value.actual_current_ma, self.grouping),
-                    rustic_calc_app::engine::format_number(
-                        value.recommended_wattage,
-                        self.grouping
-                    ),
-                ),
-                Err(DcsLoopError::InvalidVoltage | DcsLoopError::InvalidCurrent) => {
-                    t.field_number.to_owned()
-                }
-                Err(DcsLoopError::NonPositiveVoltage | DcsLoopError::NonPositiveCurrent) => {
-                    t.loop_positive_values.to_owned()
-                }
-                Err(DcsLoopError::OutOfRange) => t.error_unable.to_owned(),
-            };
-            content = content
-                .child(self.render_input(
-                    InputTarget::Unit(UnitField::LoopVoltage),
-                    t.dcs_loop_voltage,
-                    panel,
-                    ink,
-                    border,
-                    accent,
-                    cx,
-                ))
-                .child(self.render_input(
-                    InputTarget::Unit(UnitField::LoopCurrentMa),
-                    t.dcs_loop_current,
-                    panel,
-                    ink,
-                    border,
-                    accent,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .p(dp(10.))
-                        .rounded_md()
-                        .bg(panel)
-                        .text_color(ink)
-                        .child(loop_content),
-                );
-        }
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(dp(12.))
-            .bg(bg)
-            .child(div().text_color(muted).child(match self.lang {
-                Lang::Ru => "Tab / Shift+Tab · Ctrl+5 / Ctrl+U: преобразование единиц",
-                Lang::En => "Tab / Shift+Tab · Ctrl+5 / Ctrl+U: unit conversion",
-            }))
-            .child(content)
-            .into_any()
-    }
-
-    fn render_worksheet(&self, dark: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.lang.text();
-        let (bg, panel, ink, muted, border, accent) = colors(dark);
-        let Some(session) = self.active_worksheet() else {
-            return div().into_any();
-        };
-        let target_options = session
-            .target_options()
-            .iter()
-            .copied()
-            .map(|field| {
-                toggle_button(
-                    field.label(self.lang),
-                    session.target() == field,
-                    dark,
-                    cx.listener(
-                        move |this: &mut Self,
-                              _: &MouseDownEvent,
-                              _: &mut Window,
-                              cx: &mut Context<Self>| {
-                            if let Some(session) = this.active_worksheet_mut() {
-                                session.set_target(field);
-                            }
-                            cx.notify();
-                        },
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
-        let fields = session
-            .fields()
-            .iter()
-            .copied()
-            .map(|field| {
-                self.render_input(
-                    InputTarget::Worksheet(field),
-                    field.label(self.lang),
-                    panel,
-                    ink,
-                    border,
-                    accent,
-                    cx,
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap(dp(12.))
-            .child(div().text_color(muted).child(t.worksheet_title))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(dp(5.))
-                    .children(target_options),
-            )
-            .child(div().grid().grid_cols(2).gap(dp(10.)).children(fields))
-            .child(action_button(
-                t.calculate,
-                true,
-                dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        if let Some(session) = this.active_worksheet_mut() {
-                            let _ = session.calculate();
-                        }
-                        cx.notify();
-                    },
-                ),
-            ));
-        if let Some(session) = self.active_worksheet() {
-            if let Some(result) = session.result() {
-                let result_text = match result {
-                    Ok(outcome) => format!(
-                        "{}: {}",
-                        outcome.target.label(self.lang),
-                        session.formatted_result(self.grouping).unwrap_or_default()
-                    ),
-                    Err(_) => session.display_error(self.lang).unwrap_or_default(),
-                };
-                content = content.child(
-                    div()
-                        .p(dp(10.))
-                        .rounded_md()
-                        .bg(panel)
-                        .text_color(ink)
-                        .child(result_text),
-                );
-            }
-        }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(dp(12.))
-            .bg(bg)
-            .child(div().text_color(muted).child(match self.lang {
-                Lang::Ru => "Tab / Shift+Tab · Enter: вычислить · Ctrl+7…0: таблицы",
-                Lang::En => "Tab / Shift+Tab · Enter: calculate · Ctrl+7…0: worksheets",
-            }))
-            .child(content)
-            .into_any()
-    }
-
-    fn render_coordinates(&self, dark: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.lang.text();
-        let ct = rustic_calc_app::i18n::coordinates::text(self.lang);
-        let (bg, panel, ink, muted, border, accent) = colors(dark);
-        if self.show_coordinate_help {
-            return self.render_coordinate_help(dark, cx);
-        }
-        let regions = CoordinateSession::regions();
-        let region_index = regions
-            .iter()
-            .position(|region| region.id == self.coordinates.region().as_str())
-            .unwrap_or(0);
-        let prev_region = regions[(region_index + regions.len() - 1) % regions.len()].id;
-        let next_region = regions[(region_index + 1) % regions.len()].id;
-        let region_name = regions[region_index].name(self.lang);
-        let region_picker = div()
-            .flex()
-            .items_center()
-            .gap(dp(8.))
-            .child(toggle_button(
-                "‹",
-                false,
-                dark,
-                cx.listener(
-                    move |this: &mut Self,
-                          _: &MouseDownEvent,
-                          _: &mut Window,
-                          cx: &mut Context<Self>| {
-                        let _ = this.coordinates.select_region(prev_region);
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(div().text_color(ink).child(region_name))
-            .child(toggle_button(
-                "›",
-                false,
-                dark,
-                cx.listener(
-                    move |this: &mut Self,
-                          _: &MouseDownEvent,
-                          _: &mut Window,
-                          cx: &mut Context<Self>| {
-                        let _ = this.coordinates.select_region(next_region);
-                        cx.notify();
-                    },
-                ),
-            ));
-
-        let templates = self.coordinates.templates();
-        let selected_index = match self.coordinates.selection() {
-            CoordinateTemplateSelection::Custom => 0,
-            CoordinateTemplateSelection::Template(id) => templates
-                .iter()
-                .position(|template| template.id == *id)
-                .map(|index| index + 1)
-                .unwrap_or(0),
-        };
-        let template_count = templates.len() + 1;
-        let prev_template = (selected_index + template_count - 1) % template_count;
-        let next_template = (selected_index + 1) % template_count;
-        let template_label = if selected_index == 0 {
-            ct.custom.to_owned()
-        } else {
-            rustic_calc_app::i18n::coordinates::template_name(
-                self.lang,
-                templates[selected_index - 1].name,
-            )
-        };
-        let template_picker = div()
-            .flex()
-            .items_center()
-            .gap(dp(8.))
-            .child(toggle_button(
-                "‹",
-                false,
-                dark,
-                cx.listener(
-                    move |this: &mut Self,
-                          _: &MouseDownEvent,
-                          _: &mut Window,
-                          cx: &mut Context<Self>| {
-                        this.select_coordinate_template(prev_template);
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(div().text_color(ink).child(template_label))
-            .child(toggle_button(
-                "›",
-                false,
-                dark,
-                cx.listener(
-                    move |this: &mut Self,
-                          _: &MouseDownEvent,
-                          _: &mut Window,
-                          cx: &mut Context<Self>| {
-                        this.select_coordinate_template(next_template);
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(toggle_button(
-                ct.reset,
-                false,
-                dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.coordinates.reset_definition();
-                        cx.notify();
-                    },
-                ),
-            ));
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap(dp(10.))
-            .child(div().text_color(muted).child(ct.region))
-            .child(region_picker)
-            .child(div().text_color(muted).child(ct.template))
-            .child(template_picker)
-            .child(toggle_button(
-                ct.info,
-                false,
-                dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.toggle_coordinate_help();
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap(dp(10.))
-                    .child(self.render_input(
-                        InputTarget::Coordinate(CoordinateInputField::Latitude),
-                        ct.latitude,
-                        panel,
-                        ink,
-                        border,
-                        accent,
-                        cx,
-                    ))
-                    .child(self.render_input(
-                        InputTarget::Coordinate(CoordinateInputField::Longitude),
-                        ct.longitude,
-                        panel,
-                        ink,
-                        border,
-                        accent,
-                        cx,
-                    ))
-                    .child(self.render_input(
-                        InputTarget::Coordinate(CoordinateInputField::Height),
-                        ct.height,
-                        panel,
-                        ink,
-                        border,
-                        accent,
-                        cx,
-                    )),
-            )
-            .child(self.render_input(
-                InputTarget::CoordinateDefinition,
-                ct.definition,
-                panel,
-                ink,
-                border,
-                accent,
-                cx,
-            ))
-            .child(action_button(
-                t.calculate,
-                true,
-                dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        let _ = this.coordinates.calculate();
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(
-                div().text_color(muted).child(
-                    self.coordinates
-                        .selected_template()
-                        .map(|template| {
-                            if self.coordinates.definition() == template.definition {
-                                ct.original
-                            } else {
-                                ct.modified
-                            }
-                        })
-                        .unwrap_or(ct.custom_status),
-                ),
-            )
-            .child(div().text_color(muted).child(ct.accuracy))
-            .child(div().text_color(muted).child(ct.session));
-
-        if templates.is_empty() && selected_index == 0 {
-            content = content.child(div().text_color(muted).child(ct.no_templates));
-        }
-        if let Some(result) = self.coordinates.result() {
-            let result_text = match result {
-                Ok(output) => format!(
-                    "{}: {} · {}: {}",
-                    ct.northing,
-                    rustic_calc_app::engine::format_number(output.northing_m, self.grouping),
-                    ct.easting,
-                    rustic_calc_app::engine::format_number(output.easting_m, self.grouping)
-                ),
-                Err(error) => rustic_calc_app::i18n::coordinates::error(self.lang, error),
-            };
-            content = content.child(
-                div()
-                    .p(dp(10.))
-                    .rounded_md()
-                    .bg(panel)
-                    .text_color(ink)
-                    .child(result_text),
-            );
-        }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(dp(12.))
-            .bg(bg)
-            .child(div().text_color(muted).child(match self.lang {
-                Lang::Ru => "Tab / Shift+Tab · Enter: вычислить · Ctrl+G: координаты",
-                Lang::En => "Tab / Shift+Tab · Enter: calculate · Ctrl+G: coordinates",
-            }))
-            .child(content)
-            .into_any()
-    }
-
-    fn render_coordinate_help(&self, dark: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (_, panel, ink, _, border, _) = colors(dark);
-        let ct = rustic_calc_app::i18n::coordinates::text(self.lang);
-        let help = coordinate_help_text(self.lang);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(dp(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(dp(20.)).text_color(ink).child(ct.title))
-                    .child(toggle_button(
-                        ct.back,
-                        true,
-                        dark,
-                        cx.listener(
-                            |this: &mut Self,
-                             _: &MouseDownEvent,
-                             _: &mut Window,
-                             cx: &mut Context<Self>| {
-                                this.toggle_coordinate_help();
-                                cx.notify();
-                            },
-                        ),
-                    )),
-            )
-            .child(
-                div()
-                    .id("coordinate-help-scroll")
-                    .flex_grow()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .p(dp(12.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(border)
-                    .bg(panel)
-                    .text_color(ink)
-                    .text_size(dp(12.))
-                    .line_height(dp(17.))
-                    .child(help),
-            )
-            .into_any()
-    }
-
-    fn select_coordinate_template(&mut self, index: usize) {
-        if index == 0 {
-            self.coordinates.select_custom();
-        } else if let Some(template) = self.coordinates.templates().get(index - 1) {
-            let _ = self.coordinates.select_template(template.id.clone());
-        }
-    }
-
-    fn render_calculator(
-        &self,
-        dark: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        match self.mode {
-            Mode::UnitConversion => return self.render_unit(dark, cx),
-            Mode::Worksheet(_) => return self.render_worksheet(dark, cx),
-            Mode::Coordinates => return self.render_coordinates(dark, cx),
-            _ => {}
-        }
-        let (bg, panel, ink, muted, border, _accent) = colors(dark);
-
-        let (display, expression) = match self.mode {
-            Mode::Standard | Mode::Scientific => {
-                let arithmetic = &self.arithmetic
-                    [arithmetic_index(self.mode).expect("arithmetic mode has a session")];
-                (
-                    arithmetic.display(self.lang, self.grouping),
-                    arithmetic.expression(self.grouping),
-                )
-            }
-            Mode::Programmer => (
-                self.programmer.display(self.lang),
-                self.programmer.state.expression(),
-            ),
-            Mode::Statistics => (self.stats.display(), String::new()),
-            _ => unreachable!(),
-        };
-
-        // Fit long results to the actual font and viewport, including the
-        // physical border. Never elide the low digits of the result.
-        let rem = window.rem_size();
-        let inset = dp(OUTER_PAD + DISPLAY_PAD_X).to_pixels(rem) + px(1.);
-        let available = (window.viewport_size().width - inset * 2.).max(px(1.));
-        let base = dp(34.).to_pixels(rem);
-        let run = window.text_style().to_run(display.len());
-        let measured = window
-            .text_system()
-            .layout_line(&display, base, &[run], None);
-        let display_font = base * (available / measured.width.max(available));
-        let mut content = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(dp(10.))
-            .bg(bg)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .justify_center()
-                    .h(dp(84.))
-                    .flex_shrink_0()
-                    .px(dp(DISPLAY_PAD_X))
-                    .rounded_md()
-                    .bg(panel)
-                    .border_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .w_full()
-                            .text_right()
-                            .text_color(muted)
-                            .text_size(dp(14.))
-                            .truncate()
-                            .child(expression),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_right()
-                            .text_color(ink)
-                            .text_size(display_font)
-                            .whitespace_nowrap()
-                            .child(display),
-                    ),
-            );
-
-        if self.mode == Mode::Programmer {
-            let base = self.programmer.state.base;
-            let word = self.programmer.state.word;
-            content = content
-                .child(programmer_bit_rows(
-                    self.programmer.state.value,
-                    word,
-                    dark,
-                    cx,
-                ))
-                .child(div().text_color(muted).child(self.lang.text().base))
-                .child(selector_row(
-                    &[
-                        (16, self.lang.text().hex),
-                        (10, self.lang.text().dec),
-                        (8, self.lang.text().oct),
-                        (2, self.lang.text().bin),
-                    ],
-                    Some(base),
-                    dark,
-                    cx,
-                    |this, value| this.apply(Action::ProgBase(value as u8)),
-                ))
-                .child(div().text_color(muted).child(self.lang.text().word_size))
-                .child(selector_row(
-                    &[
-                        (64, self.lang.text().qword),
-                        (32, self.lang.text().dword),
-                        (16, self.lang.text().word),
-                        (8, self.lang.text().byte),
-                    ],
-                    Some(word),
-                    dark,
-                    cx,
-                    |this, value| this.apply(Action::ProgWord(value as u8)),
-                ));
-        }
-
-        if self.mode == Mode::Statistics {
-            content = content.child(div().text_color(muted).child(format!(
-                "{}: {}",
-                self.lang.text().count,
-                self.stats.count()
-            )));
-        }
-
-        let mut rows = div()
-            .grid()
-            .grid_cols(if self.mode == Mode::Programmer {
-                metrics::KEYPAD_COLS_WIDE as u16
-            } else {
-                metrics::KEYPAD_COLS as u16
-            })
-            .gap(dp(6.))
-            .flex_grow()
-            .content_start();
-        if self.mode == Mode::Scientific {
-            let sci = actions::scientific_keys();
-            for key in sci {
-                rows = rows.child(key_button(key, dark, cx));
-            }
-        }
-        let keys = match self.mode {
-            Mode::Standard => actions::standard_keys(),
-            Mode::Scientific => actions::standard_keys(),
-            Mode::Programmer => actions::programmer_keys(),
-            Mode::Statistics => actions::stats_keys(self.lang.text().stats_add),
-            _ => Vec::new(),
-        };
-        for key in keys {
-            rows = rows.child(key_button(key, dark, cx));
-        }
-        content = content.child(rows);
-
-        let footer = div().flex().gap(dp(12.)).child(toggle_button(
-            self.lang.text().menu_grouping,
-            self.grouping,
-            dark,
-            cx.listener(
-                |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
-                    this.grouping = !this.grouping;
-                    cx.notify();
-                },
-            ),
-        ));
-        content.child(footer).into_any()
     }
 }
 
@@ -1795,19 +888,7 @@ impl EntityInputHandler for GpuiCalc {
         let range = text_input::utf16_range_to_utf8(text, range_utf16);
         let layout = self.input_layout.borrow();
         let line = layout.lines[input_index(target)].as_ref()?;
-        let start_x = line.x_for_index(range.start);
-        let end_x = line.x_for_index(range.end);
-        let left = if start_x < end_x { start_x } else { end_x };
-        let width = if start_x < end_x {
-            end_x - start_x
-        } else {
-            start_x - end_x
-        }
-        .max(px(1.));
-        Some(Bounds::new(
-            point(element_bounds.left() + left, element_bounds.top()),
-            size(width, element_bounds.size.height),
-        ))
+        Some(line.range_bounds(range, element_bounds))
     }
 
     fn character_index_for_point(
@@ -1817,18 +898,8 @@ impl EntityInputHandler for GpuiCalc {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let target = self.focused_input?;
-        let layout = self.input_layout.borrow();
-        let bounds = layout.bounds[input_index(target)]?;
         let text = self.input_text(target)?;
-        let x = if point.x < bounds.left() {
-            px(0.)
-        } else if point.x > bounds.right() {
-            bounds.size.width
-        } else {
-            point.x - bounds.left()
-        };
-        let line = layout.lines[input_index(target)].as_ref()?;
-        let byte_index = text_input::clamp_utf8_offset(text, line.closest_index_for_x(x), false);
+        let byte_index = self.input_byte_index_for_point(target, point)?;
         Some(text_input::utf8_range_to_utf16(text, byte_index..byte_index).start)
     }
 }
@@ -1839,190 +910,92 @@ impl Focusable for GpuiCalc {
     }
 }
 
-impl GpuiCalc {
-    fn mode_controls(&self, is_dark: bool, cx: &mut Context<Self>) -> (gpui::Div, gpui::Div) {
-        let (_, panel, ink, _, border, _) = colors(is_dark);
-        let t = self.lang.text();
-        let mode_bar =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(dp(5.))
-                .children(startup::MODES.iter().copied().map(|mode| {
-                    let active = self.mode == mode;
-                    div()
-                        .px(dp(8.))
-                        .py(dp(6.))
-                        .rounded_md()
-                        .bg(if active { border } else { panel })
-                        .text_color(ink)
-                        .text_size(dp(13.))
-                        .child(startup::mode_title(mode, self.lang))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(
-                                move |this: &mut Self,
-                                      _: &MouseDownEvent,
-                                      window: &mut Window,
-                                      cx: &mut Context<Self>| {
-                                    this.set_mode(mode, window);
-                                    cx.notify();
-                                },
-                            ),
-                        )
-                }));
+fn system_dark(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
 
-        let options = div()
-            .flex()
-            .flex_wrap()
-            .gap(dp(8.))
-            .child(toggle_button(
-                t.lang_russian,
-                self.lang == Lang::Ru,
-                is_dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.lang = Lang::Ru;
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(toggle_button(
-                t.lang_english,
-                self.lang == Lang::En,
-                is_dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.lang = Lang::En;
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(toggle_button(
-                t.theme_system,
-                self.theme == ThemeMode::System,
-                is_dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.theme = ThemeMode::System;
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(toggle_button(
-                t.theme_white,
-                self.theme == ThemeMode::White,
-                is_dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.theme = ThemeMode::White;
-                        cx.notify();
-                    },
-                ),
-            ))
-            .child(toggle_button(
-                t.theme_dark,
-                self.theme == ThemeMode::Dark,
-                is_dark,
-                cx.listener(
-                    |this: &mut Self,
-                     _: &MouseDownEvent,
-                     _: &mut Window,
-                     cx: &mut Context<Self>| {
-                        this.theme = ThemeMode::Dark;
-                        cx.notify();
-                    },
-                ),
-            ));
-
-        (options, mode_bar)
-    }
+// GPUI applies the OS preference to the frame after its appearance callback.
+// Use the following frame for the user's explicit White/Dark override.
+fn sync_titlebar(theme: ThemeMode, window: &mut Window) {
+    window.on_next_frame(move |window, _| {
+        let dark = theme.is_dark(system_dark(window));
+        windows_capture::set_titlebar_theme(Lang::default().text().app_title, dark);
+    });
 }
 
 impl Render for GpuiCalc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_dark = match self.theme {
-            ThemeMode::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-            ThemeMode::White => false,
-            ThemeMode::Dark => true,
+        let p = palette::resolve(self.theme, system_dark(window));
+        let scale = content_scale::physical_scale(window.scale_factor());
+        let menu_h = classic::menu_height(scale);
+        let (w, h) = classic::client_size(self.mode, scale);
+        let viewport = window.viewport_size();
+        let unit = dp(1.).to_pixels(window.rem_size());
+        let width = (viewport.width / unit).max(w - 1.) - 2. * metrics::MARGIN;
+        let body = match self.mode {
+            Mode::DateCalculation => self.render_date(p, window, cx),
+            Mode::UnitConversion => self.render_unit(p, window, cx),
+            Mode::Worksheet(_) => self.render_worksheet(p, window, cx),
+            Mode::Coordinates => self.render_coordinates(p, cx),
+            Mode::Statistics => self
+                .render_sidebar(&self.stats, true, p, window, cx)
+                .into_any(),
+            _ => self.render_calculator(width, p, window, cx).into_any(),
         };
-        let (bg, _, ink, _, _, _) = colors(is_dark);
-        let t = self.lang.text();
-        let title = startup::mode_title(self.mode, self.lang);
+        let content = div()
+            .size_full()
+            .min_w(dp(w - 1.))
+            .min_h(dp(h - menu_h - 1.))
+            .p(dp(metrics::MARGIN))
+            .flex()
+            .justify_center()
+            .gap(dp(metrics::MARGIN))
+            .when(classic::has_sidebar(self.mode), |item| {
+                item.child(self.render_sidebar(&self.sidebar, false, p, window, cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .justify_center()
+                    .child(body),
+            );
 
-        let compact = compact_mode(self.mode);
-        let mut header =
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().text_size(dp(18.)).child(if compact {
-                    title.to_owned()
-                } else {
-                    format!("{} · {title}", t.app_title)
-                }));
         let mut root = div()
             .size_full()
+            .font_family(metrics::FONT_FAMILY)
+            .text_size(dp(metrics::FONT_BODY as f32))
+            .text_color(tint(p.text))
             .flex()
             .flex_col()
-            .gap(dp(10.))
-            .p(dp(OUTER_PAD))
-            .bg(bg)
-            .text_color(ink)
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(tint(p.bg_top), 0.),
+                gpui::linear_color_stop(tint(p.bg_bottom), 1.),
+            ))
             .track_focus(&self.focus_handle(cx))
-            .on_key_down(cx.listener(Self::on_key_down));
-        let content = div()
-            .id("calculator-content-scroll")
-            .flex_grow()
-            .min_h(px(0.))
-            .overflow_y_scroll();
-        if compact {
-            header = header.child(toggle_button(
-                format!("{} {}", t.menu_view, if self.show_menu { "▴" } else { "▾" }),
-                self.show_menu,
-                is_dark,
-                cx.listener(|this, _, _, cx| {
-                    this.show_menu = !this.show_menu;
-                    cx.notify();
-                }),
-            ));
-            root = root.child(header);
-            if self.show_menu {
-                let (options, mode_bar) = self.mode_controls(is_dark, cx);
-                let menu = div()
-                    .flex()
-                    .flex_col()
-                    .gap(dp(12.))
-                    .child(options)
-                    .child(mode_bar);
-                return root.child(content.child(menu));
-            }
-        } else {
-            let (options, mode_bar) = self.mode_controls(is_dark, cx);
-            root = root.child(header.child(options)).child(mode_bar);
+            .on_key_down(cx.listener(Self::on_key_down))
+            .child(self.menu_bar(menu_h, p, window, cx))
+            .child(
+                div()
+                    .id("calculator-content-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .child(content),
+            );
+        if self.history_visible() {
+            root = root.child(self.history_overlay(menu_h, p, cx));
         }
-
-        let body = if self.mode == Mode::DateCalculation {
-            self.render_date(is_dark, cx)
-        } else {
-            self.render_calculator(is_dark, window, cx)
-        };
-        root.child(content.child(body))
+        if let Some(menu) = self.menu {
+            root = root.child(self.menu_overlay(menu, menu_h, p, window, cx));
+        }
+        root
     }
 }
 
@@ -2117,463 +1090,6 @@ fn next_boundary(text: &str, index: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-fn shape_input_line_with_mark(
-    text: &str,
-    marked_range: Option<Range<usize>>,
-    window: &Window,
-) -> gpui::ShapedLine {
-    let style = window.text_style();
-    let base = TextRun {
-        len: text.len(),
-        font: style.font(),
-        color: style.color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let runs = if let Some(range) = marked_range {
-        let start = text_input::clamp_utf8_offset(text, range.start, false);
-        let end = text_input::clamp_utf8_offset(text, range.end, true);
-        if start < end {
-            vec![
-                TextRun {
-                    len: start,
-                    ..base.clone()
-                },
-                TextRun {
-                    len: end - start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(base.color),
-                        thickness: px(1.),
-                        wavy: false,
-                    }),
-                    ..base.clone()
-                },
-                TextRun {
-                    len: text.len() - end,
-                    ..base
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else {
-            vec![base]
-        }
-    } else {
-        vec![base]
-    };
-    window.text_system().shape_line(
-        text.to_owned().into(),
-        style.font_size.to_pixels(window.rem_size()),
-        &runs,
-        None,
-    )
-}
-
-fn input_editor(
-    view: gpui::Entity<GpuiCalc>,
-    target: InputTarget,
-    label: &'static str,
-    text: &str,
-    selection: &Selection,
-    marked_range: Option<Range<usize>>,
-    focused: bool,
-    focus_handle: FocusHandle,
-    selecting: bool,
-    layout: Rc<RefCell<InputLayout>>,
-    panel: gpui::Hsla,
-    ink: gpui::Hsla,
-    border: gpui::Hsla,
-    accent: gpui::Hsla,
-    on_mouse_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    on_mouse_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    on_mouse_up_out: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-) -> gpui::AnyElement {
-    let index = input_index(target);
-    let text = text.to_owned();
-    let reversed = selection.reversed;
-    let selection = selection.range.clone();
-    let paint_view = view;
-    let paint_layout = layout;
-    let paint_text = text.clone();
-    let paint_marked_range = marked_range.clone();
-    let paint_selection = selection.clone();
-    let canvas = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, cx| {
-            let line = shape_input_line_with_mark(&paint_text, paint_marked_range, window);
-            let selection = text_input::clamp_utf8_offset(&paint_text, paint_selection.start, false)
-                ..text_input::clamp_utf8_offset(&paint_text, paint_selection.end, true);
-            let line_height = window.line_height();
-            let line_top = bounds.top() + ((bounds.size.height - line_height) / 2.).max(px(0.));
-            let origin = point(bounds.left(), line_top);
-
-            if selection.start < selection.end {
-                let start = line.x_for_index(selection.start);
-                let end = line.x_for_index(selection.end);
-                window.paint_quad(fill(
-                    Bounds::from_corners(
-                        point(bounds.left() + start, line_top),
-                        point(bounds.left() + end, line_top + line_height),
-                    ),
-                    accent.opacity(0.35),
-                ));
-            }
-
-            if focused {
-                window.handle_input(
-                    &focus_handle,
-                    ElementInputHandler::new(bounds, paint_view.clone()),
-                    cx,
-                );
-            }
-            let _ = line.paint(origin, line_height, window, cx);
-
-            if focused && selection.is_empty() {
-                let cursor = if reversed {
-                    selection.start
-                } else {
-                    selection.end
-                };
-                let cursor_x = line.x_for_index(cursor);
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.left() + cursor_x, line_top),
-                        size(px(1.5), line_height),
-                    ),
-                    accent,
-                ));
-            }
-
-            {
-                let mut layout = paint_layout.borrow_mut();
-                layout.bounds[index] = Some(bounds);
-                layout.lines[index] = Some(line.clone());
-            }
-
-            if selecting {
-                // These closures are invoked only on subsequent input events,
-                // not while this frame is being rendered or painted.
-                let move_view = paint_view.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
-                    if phase != DispatchPhase::Bubble {
-                        return;
-                    }
-                    let _ = move_view.update(cx, |this, cx| {
-                        if this.selecting_input == Some(target)
-                            && let Some(cursor) =
-                                this.input_byte_index_for_point(target, event.position)
-                        {
-                            this.selections[index].select_to(cursor);
-                            cx.notify();
-                        }
-                    });
-                });
-                let up_view = paint_view.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
-                    if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
-                        return;
-                    }
-                    let _ = up_view.update(cx, |this, cx| {
-                        if this.selecting_input == Some(target) {
-                            this.selecting_input = None;
-                            cx.notify();
-                        }
-                    });
-                });
-            }
-        },
-    );
-    div()
-        .flex()
-        .flex_col()
-        .gap(dp(4.))
-        .child(div().text_size(dp(13.)).child(label))
-        .child(
-            div()
-                .w_full()
-                .h(dp(42.))
-                .px(dp(10.))
-                .rounded_md()
-                .overflow_x_hidden()
-                .border_1()
-                .border_color(if focused { accent } else { border })
-                .bg(panel)
-                .text_color(ink)
-                .text_size(dp(16.))
-                .line_height(dp(20.))
-                .items_center()
-                .cursor(gpui::CursorStyle::IBeam)
-                .child(canvas.w_full().h_full())
-                .on_mouse_down(MouseButton::Left, on_mouse_down)
-                .on_mouse_up(MouseButton::Left, on_mouse_up)
-                .on_mouse_up_out(MouseButton::Left, on_mouse_up_out),
-        )
-        .into_any()
-}
-
-fn programmer_bit_rows(
-    value: u64,
-    word: u8,
-    dark: bool,
-    cx: &mut Context<GpuiCalc>,
-) -> gpui::AnyElement {
-    let active_bits = u32::from(word);
-    let mut high = div().grid().grid_cols(32).gap(dp(2.));
-    for bit in (32..64).rev() {
-        high = high.child(programmer_bit_cell(bit, active_bits, value, dark, cx));
-    }
-    let mut low = div().grid().grid_cols(32).gap(dp(2.));
-    for bit in (0..32).rev() {
-        low = low.child(programmer_bit_cell(bit, active_bits, value, dark, cx));
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap(dp(2.))
-        .child(high)
-        .child(low)
-        .into_any()
-}
-
-fn programmer_bit_cell(
-    bit: u32,
-    active_bits: u32,
-    value: u64,
-    dark: bool,
-    cx: &mut Context<GpuiCalc>,
-) -> gpui::AnyElement {
-    let (_, panel, ink, muted, _border, accent) = colors(dark);
-    let enabled = bit < active_bits;
-    let is_on = enabled && value & (1u64 << bit) != 0;
-    let label = if !enabled {
-        " "
-    } else if is_on {
-        "1"
-    } else {
-        "0"
-    };
-    let cell = div()
-        .min_h(dp(22.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_sm()
-        .bg(if is_on { accent } else { panel })
-        .text_color(if enabled { ink } else { muted })
-        .text_size(dp(10.))
-        .child(label);
-    if enabled {
-        cell.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(
-                move |this: &mut GpuiCalc,
-                      _: &MouseDownEvent,
-                      _: &mut Window,
-                      cx: &mut Context<GpuiCalc>| {
-                    this.apply(Action::ProgBit(bit));
-                    cx.notify();
-                },
-            ),
-        )
-        .into_any()
-    } else {
-        cell.into_any()
-    }
-}
-
-fn key_button(key: KeySpec, dark: bool, cx: &mut Context<GpuiCalc>) -> gpui::AnyElement {
-    let (bg, panel, ink, _, border, accent) = colors(dark);
-    let key_bg = match key.style {
-        KeyStyle::Normal => panel,
-        KeyStyle::Operator => border,
-        KeyStyle::Equals => accent,
-        KeyStyle::Memory => bg,
-        KeyStyle::Blank => bg,
-    };
-    let text = key.label;
-    let enabled = key.enabled;
-    let action = key.action;
-    div()
-        .col_span(key.span_x as u16)
-        .row_span(key.span_y as u16)
-        .min_h(dp(38.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .bg(key_bg)
-        .text_color(ink)
-        .text_size(dp(16.))
-        .child(text)
-        .when(enabled, |this| {
-            this.hover(|style| style.opacity(0.82)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(
-                    move |this: &mut GpuiCalc,
-                          _: &MouseDownEvent,
-                          _: &mut Window,
-                          cx: &mut Context<GpuiCalc>| {
-                        this.apply(action);
-                        cx.notify();
-                    },
-                ),
-            )
-        })
-        .into_any()
-}
-
-fn toggle_button(
-    label: impl IntoElement + 'static,
-    selected: bool,
-    dark: bool,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let (_, panel, ink, _, border, accent) = colors(dark);
-    div()
-        .px(dp(9.))
-        .py(dp(6.))
-        .rounded_md()
-        .border_1()
-        .border_color(if selected { accent } else { border })
-        .bg(if selected { accent } else { panel })
-        .text_color(ink)
-        .text_size(dp(12.))
-        .child(label)
-        .on_mouse_down(MouseButton::Left, on_click)
-}
-
-fn action_button(
-    label: impl IntoElement + 'static,
-    selected: bool,
-    dark: bool,
-    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    toggle_button(label, selected, dark, on_click)
-}
-
-fn unit_picker<F>(
-    label: &'static str,
-    selected: &'static str,
-    previous: usize,
-    next: usize,
-    dark: bool,
-    cx: &mut Context<GpuiCalc>,
-    action: F,
-) -> gpui::AnyElement
-where
-    F: Fn(&mut GpuiCalc, UnitIndex) + Copy + 'static,
-{
-    div()
-        .flex()
-        .items_center()
-        .gap(dp(8.))
-        .child(div().w(dp(80.)).child(label))
-        .child(toggle_button(
-            "‹",
-            false,
-            dark,
-            cx.listener(
-                move |this: &mut GpuiCalc,
-                      _: &MouseDownEvent,
-                      _: &mut Window,
-                      cx: &mut Context<GpuiCalc>| {
-                    action(this, UnitIndex::new(previous));
-                    cx.notify();
-                },
-            ),
-        ))
-        .child(
-            div()
-                .flex_grow()
-                .px(dp(10.))
-                .py(dp(7.))
-                .rounded_md()
-                .bg(colors(dark).1)
-                .text_color(colors(dark).2)
-                .child(selected),
-        )
-        .child(toggle_button(
-            "›",
-            false,
-            dark,
-            cx.listener(
-                move |this: &mut GpuiCalc,
-                      _: &MouseDownEvent,
-                      _: &mut Window,
-                      cx: &mut Context<GpuiCalc>| {
-                    action(this, UnitIndex::new(next));
-                    cx.notify();
-                },
-            ),
-        ))
-        .into_any()
-}
-
-fn selector_row<F>(
-    options: &[(u8, &'static str)],
-    selected: Option<u8>,
-    dark: bool,
-    cx: &mut Context<GpuiCalc>,
-    action: F,
-) -> impl IntoElement
-where
-    F: Fn(&mut GpuiCalc, u8) + Copy + 'static,
-{
-    div()
-        .flex()
-        .gap(dp(5.))
-        .children(options.iter().map(|&(value, label)| {
-            let is_selected = selected == Some(value);
-            toggle_button(
-                label,
-                is_selected,
-                dark,
-                cx.listener(
-                    move |this: &mut GpuiCalc,
-                          _: &MouseDownEvent,
-                          _: &mut Window,
-                          cx: &mut Context<GpuiCalc>| {
-                        action(this, value);
-                        cx.notify();
-                    },
-                ),
-            )
-        }))
-}
-
-fn colors(
-    dark: bool,
-) -> (
-    gpui::Hsla,
-    gpui::Hsla,
-    gpui::Hsla,
-    gpui::Hsla,
-    gpui::Hsla,
-    gpui::Hsla,
-) {
-    if dark {
-        (
-            rgb(0x1e1e1e).into(),
-            rgb(0x2b2b2b).into(),
-            rgb(0xf2f2f2).into(),
-            rgb(0xaaaaaa).into(),
-            rgb(0x414141).into(),
-            rgb(0x765a45).into(),
-        )
-    } else {
-        (
-            rgb(0xf2f2f2).into(),
-            rgb(0xffffff).into(),
-            rgb(0x222222).into(),
-            rgb(0x666666).into(),
-            rgb(0xd4d4d4).into(),
-            rgb(0xb98d6c).into(),
-        )
-    }
-}
-
 fn local_today() -> Date {
     let mut local_time: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut local_time) };
@@ -2605,6 +1121,20 @@ fn main() {
                     cx.new(|cx| {
                         // GPUI draws once before open_window returns.
                         track_dpi(window, cx);
+                        cx.observe_window_appearance(window, |view, window, cx| {
+                            sync_titlebar(view.theme, window);
+                            cx.notify();
+                        })
+                        .detach();
+                        cx.observe_window_activation(window, |view, window, cx| {
+                            if !window.is_window_active() {
+                                view.menu = None;
+                                view.form_ui = Default::default();
+                                view.selecting_input = None;
+                                cx.notify();
+                            }
+                        })
+                        .detach();
                         GpuiCalc::new(options, cx)
                     })
                 },
@@ -2613,7 +1143,8 @@ fn main() {
         handle
             .update(cx, move |view, window, cx| {
                 window.focus(&view.focus_handle(cx));
-                window.set_window_title("Rustic Calc (GPUI)");
+                window.set_window_title(Lang::default().text().app_title);
+                sync_titlebar(view.theme, window);
                 if let Some(path) = capture_path {
                     let error_path = path.clone();
                     window.on_next_frame(move |_, _| {
@@ -2639,7 +1170,10 @@ fn main() {
 fn finish_screenshot(path: String) -> ! {
     let mut last_error = String::from("no capture attempt completed");
     for attempt in 0..12 {
-        match windows_capture::capture_current_process_window_png(&path, "Rustic Calc (GPUI)") {
+        match windows_capture::capture_current_process_window_png(
+            &path,
+            Lang::default().text().app_title,
+        ) {
             Ok(()) => {
                 let _ = std::fs::remove_file(screenshot_error_path(&path));
                 std::process::exit(0);
@@ -2681,18 +1215,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn standard_size_and_label_use_the_same_monitor_correction() {
+    fn content_and_window_use_one_dpi_correction_in_every_mode() {
         for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
             let monitor = dpi as f32 / 96.0;
-            let standard = preferred_size(Mode::Standard, monitor);
+            let scale = content_scale::physical_scale(monitor);
             let rem = px(BASE_REM * content_scale::logical_scale(monitor));
-            assert_eq!(standard.width, dp(360.).to_pixels(rem));
-            assert_eq!(standard.height, dp(480.).to_pixels(rem));
-            assert!(standard.width < preferred_size(Mode::Coordinates, monitor).width);
-            if dpi == 144 {
-                assert_eq!((standard.width * monitor).round(), px(412.));
-                assert_eq!((standard.height * monitor).round(), px(549.));
+            for mode in startup::MODES {
+                let (w, h) = classic::client_size(mode, scale);
+                let actual = preferred_size(mode, monitor);
+                assert_eq!(actual.width, dp(w).to_pixels(rem));
+                assert_eq!(actual.height, dp(h).to_pixels(rem));
+                assert!(((actual.width * monitor) / px(1.) - w * scale).abs() < 0.001);
+                assert!(((actual.height * monitor) / px(1.) - h * scale).abs() < 0.001);
             }
+            if dpi == 144 {
+                assert_eq!(
+                    (dp(metrics::KEYPAD_W).to_pixels(rem) * monitor).round(),
+                    px(329.)
+                );
+                assert_eq!(
+                    (dp(metrics::COMPACT_CONTENT_H).to_pixels(rem) * monitor).round(),
+                    px(442.)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dpi_migration_remeasures_compact_windows_and_preserves_manual_sizes() {
+        for mode in startup::MODES {
+            let initial = preferred_size(mode, 1.0);
+            let scaled = rescaled_client(mode, initial, 1.0, 1.5);
+            assert_eq!(scaled, preferred_size(mode, 1.5));
+            assert_eq!(rescaled_client(mode, scaled, 1.5, 1.0), initial);
+            let wider = size(initial.width + px(30.), initial.height);
+            let resized = rescaled_client(mode, wider, 1., 1.5);
+            assert_eq!(
+                resized.width,
+                wider.width * content_scale::logical_scale(1.5)
+            );
+            assert_eq!(resized.height, scaled.height);
         }
     }
 

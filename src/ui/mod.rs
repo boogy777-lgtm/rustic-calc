@@ -8,13 +8,12 @@
 //! - [`widgets`] — semantic controls used by views.
 
 mod canvas;
-pub mod color;
+pub mod classic;
 pub mod dpi;
 mod font;
 mod geometry;
 mod hit;
-pub mod metrics;
-pub mod palette;
+pub use classic::{color, metrics, palette};
 mod widgets;
 
 pub use canvas::Canvas;

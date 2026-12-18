@@ -1,17 +1,11 @@
 use crate::actions::{programmer_keys, Action};
-use crate::engine::{digit_allowed, Mode, ProgrammerState};
-use crate::ui::{metrics, Rect, TextAlign, Ui};
+use crate::engine::{Mode, ProgrammerState};
+use crate::ui::{classic, metrics, Rect, TextAlign, Ui};
 use rustic_calc_app::keypad::{action_for_char, action_for_key, ProgrammerSession};
 
 use super::{keypad_key, Shared, View};
 
 const BIT_PANEL_H: f32 = metrics::PROGRAMMER_BITS_H;
-const BIT_GLYPH_INSET: f32 = 12.0;
-const BIT_CELL_H: f32 = 20.0;
-const BIT_ROW_GAP: f32 = 6.0;
-const BIT_EDGE_LABEL_W: f32 = 24.0;
-const BIT_EDGE_PAD: f32 = 4.0;
-const BIT_GROUP_GAP: f32 = 14.0;
 
 const BASE_PANEL_W: f32 = metrics::PROGRAMMER_BASE_W;
 const COLUMN_GAP: f32 = metrics::COLUMN_GAP;
@@ -56,15 +50,15 @@ impl ProgrammerView {
         let per_row = 32u32;
         let groups = (per_row / 8) as i32;
 
-        let cell_h = ui.s(BIT_CELL_H);
-        let row_gap = ui.s(BIT_ROW_GAP);
+        let cell_h = ui.s(metrics::BIT_CELL_H);
+        let row_gap = ui.s(metrics::BIT_ROW_GAP);
         let block_h = rows as i32 * cell_h + (rows as i32 - 1) * row_gap;
         let top = rect.y + (rect.h - block_h) / 2;
 
-        let pad = ui.s(BIT_GLYPH_INSET);
-        let edge_w = ui.s(BIT_EDGE_LABEL_W);
-        let edge_pad = ui.s(BIT_EDGE_PAD);
-        let group_gap = ui.s(BIT_GROUP_GAP);
+        let pad = ui.s(metrics::BIT_GLYPH_INSET);
+        let edge_w = ui.s(metrics::BIT_EDGE_LABEL_W);
+        let edge_pad = ui.s(metrics::BIT_EDGE_PAD);
+        let group_gap = ui.s(metrics::BIT_GROUP_GAP);
         let bit_x = rect.x + pad + edge_w;
         let bit_w = rect.w - (pad + edge_w) * 2;
         let full_cell = (bit_w - (groups - 1) * group_gap) / per_row as i32;
@@ -194,10 +188,7 @@ impl View for ProgrammerView {
         ui.panel(base);
         let (title, rows) = selector_layout(base, shared.scale);
         ui.form_label(title, t.base);
-        for (cell, (base_value, label)) in
-            rows.into_iter()
-                .zip([(16, t.hex), (10, t.dec), (8, t.oct), (2, t.bin)])
-        {
+        for (cell, (base_value, label)) in rows.into_iter().zip(classic::bases(t)) {
             ui.selector_item(
                 cell,
                 label,
@@ -215,10 +206,7 @@ impl View for ProgrammerView {
         ui.panel(word_panel);
         let (title, rows) = selector_layout(word_panel, shared.scale);
         ui.form_label(title, t.word_size);
-        for (cell, (word, label)) in
-            rows.into_iter()
-                .zip([(64, t.qword), (32, t.dword), (16, t.word), (8, t.byte)])
-        {
+        for (cell, (word, label)) in rows.into_iter().zip(classic::words(t)) {
             ui.selector_item(cell, label, Action::ProgWord(word), prog.word == word);
         }
 
@@ -226,11 +214,7 @@ impl View for ProgrammerView {
         let key_w = ui.s(metrics::KEYPAD_WIDE_W).min(client.right() - m - key_x);
         let mut keys = programmer_keys();
         for key in &mut keys {
-            key.enabled = match key.action {
-                Action::ProgDigit(ch) => digit_allowed(prog.base, ch),
-                Action::None => false,
-                _ => true,
-            };
+            key.enabled = classic::programmer_key_enabled(key, prog.base);
         }
         ui.keypad(
             Rect::new(key_x, top, key_w, ui.s(metrics::KEYPAD_H)),
@@ -259,6 +243,10 @@ impl View for ProgrammerView {
         };
         self.action(action, shared);
         true
+    }
+
+    fn history(&self) -> &[String] {
+        &self.session.state.history
     }
 
     fn display(&self, shared: &Shared) -> String {

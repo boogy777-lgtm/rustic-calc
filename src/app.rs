@@ -1,10 +1,13 @@
 use crate::actions::Action;
-use crate::engine::{Mode, WorksheetKind};
+use crate::engine::Mode;
 use crate::i18n::Lang;
 use crate::platform::{self, WindowHandler};
+#[cfg(test)]
+use crate::ui::classic::menu_required_width;
+use crate::ui::classic::{self, Command};
 use crate::ui::palette::{self, Palette, ThemeMode};
-use crate::ui::{Canvas, Fonts, Hit, Rect, Ui};
-use crate::views::{mode_client_size, Shared, ViewManager};
+use crate::ui::{metrics, Canvas, Fonts, Hit, Rect, Ui};
+use crate::views::{Shared, ViewManager};
 use rustic_calc_app::startup::mode_shortcut;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -69,30 +72,8 @@ impl App {
     }
 
     pub fn preferred_client_size(&self, mode: Mode) -> (i32, i32) {
-        let dpi_scale = crate::ui::DpiScale::new(self.dpi);
-        let scale = dpi_scale.factor();
-        let menu_height = dpi_scale.minimum_dp(self.menu_bar_height());
-        let (width, height) = mode_client_size(mode, menu_height);
-        // Use both locales so switching language cannot crowd the outer frame.
-        let menu_width = [Lang::Ru, Lang::En]
-            .into_iter()
-            .map(|lang| {
-                let t = lang.text();
-                let widths: Vec<_> = [
-                    t.menu_view,
-                    t.menu_edit,
-                    t.menu_language,
-                    t.menu_theme,
-                    t.menu_help,
-                ]
-                .iter()
-                .map(|label| platform::text_width(self.hwnd, self.fonts.body, label))
-                .collect();
-                menu_required_width(&widths, scale)
-            })
-            .max()
-            .unwrap_or(0);
-        (width.max(dpi_scale.minimum_dp(menu_width)), height)
+        let (w, h) = classic::client_size(mode, crate::ui::DpiScale::new(self.dpi).factor());
+        (w as i32, h as i32)
     }
 
     fn draw_menu_bar(&mut self, canvas: &mut Canvas, width: i32) {
@@ -101,18 +82,8 @@ impl App {
             return;
         }
         let scale = self.shared.scale;
-        let text = self.shared.text();
-        let labels = [
-            text.menu_view,
-            text.menu_edit,
-            text.menu_language,
-            text.menu_theme,
-            text.menu_help,
-        ];
-        let widths: Vec<i32> = labels
-            .iter()
-            .map(|label| canvas.measure(label, self.fonts.body))
-            .collect();
+        let labels = classic::menu_labels(self.shared.lang);
+        let widths = labels.map(|label| canvas.measure(label, self.fonts.body));
         let rects = menu_layout(&widths, width, bar_h, scale);
         let line_ink = canvas.ink_bounds(&labels.join(" "), self.fonts.body);
         canvas.round_rect(
@@ -153,164 +124,42 @@ impl App {
     }
 
     fn menu_items(&self, index: usize) -> Vec<platform::MenuItem> {
-        let t = self.shared.text();
-        let active = platform::mode_command(self.mode);
-        match index {
-            0 => {
-                let worksheets = vec![
-                    platform::MenuItem::item(
-                        t.menu_mortgage,
-                        "Ctrl+7",
-                        platform::MODE_MORTGAGE,
-                        active == platform::MODE_MORTGAGE,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_lease,
-                        "Ctrl+8",
-                        platform::MODE_LEASE,
-                        active == platform::MODE_LEASE,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_mpg,
-                        "Ctrl+9",
-                        platform::MODE_MPG,
-                        active == platform::MODE_MPG,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_l100,
-                        "Ctrl+0",
-                        platform::MODE_L100,
-                        active == platform::MODE_L100,
-                        true,
-                    ),
-                ];
-                vec![
-                    platform::MenuItem::item(
-                        t.menu_standard,
-                        "Ctrl+1",
-                        platform::MODE_STANDARD,
-                        active == platform::MODE_STANDARD,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_scientific,
-                        "Ctrl+2",
-                        platform::MODE_SCIENTIFIC,
-                        active == platform::MODE_SCIENTIFIC,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_programmer,
-                        "Ctrl+3",
-                        platform::MODE_PROGRAMMER,
-                        active == platform::MODE_PROGRAMMER,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_statistics,
-                        "Ctrl+4",
-                        platform::MODE_STATISTICS,
-                        active == platform::MODE_STATISTICS,
-                        true,
-                    ),
-                    platform::MenuItem::separator(),
-                    platform::MenuItem::item(
-                        t.menu_unit,
-                        "Ctrl+5",
-                        platform::MODE_UNIT,
-                        active == platform::MODE_UNIT,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_date,
-                        "Ctrl+6",
-                        platform::MODE_DATE,
-                        active == platform::MODE_DATE,
-                        true,
-                    ),
-                    platform::MenuItem::submenu(t.menu_worksheets, worksheets),
-                    platform::MenuItem::item(
-                        t.menu_coordinates,
-                        "Ctrl+G",
-                        platform::MODE_COORDINATES,
-                        active == platform::MODE_COORDINATES,
-                        true,
-                    ),
-                    platform::MenuItem::separator(),
-                    platform::MenuItem::item(
-                        t.menu_history,
-                        "Ctrl+H",
-                        platform::CMD_HISTORY,
-                        self.shared.show_history,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_grouping,
-                        "",
-                        platform::CMD_GROUPING,
-                        self.shared.grouping,
-                        true,
-                    ),
-                ]
-            }
-            1 => vec![
-                platform::MenuItem::item(t.menu_copy, "Ctrl+C", platform::CMD_COPY, false, true),
-                platform::MenuItem::item(
-                    t.menu_paste,
-                    "Ctrl+V",
-                    platform::CMD_PASTE,
-                    false,
-                    platform::clipboard_has_text(),
-                ),
-            ],
-            2 => vec![
-                platform::MenuItem::item(
-                    t.lang_russian,
-                    "",
-                    platform::CMD_LANG_RU,
-                    self.shared.lang == Lang::Ru,
-                    true,
-                ),
-                platform::MenuItem::item(
-                    t.lang_english,
-                    "",
-                    platform::CMD_LANG_EN,
-                    self.shared.lang == Lang::En,
-                    true,
-                ),
-            ],
-            3 => vec![
-                platform::MenuItem::item(
-                    t.theme_system,
-                    "",
-                    platform::CMD_THEME_SYSTEM,
-                    self.shared.theme == ThemeMode::System,
-                    true,
-                ),
-                platform::MenuItem::item(
-                    t.theme_white,
-                    "",
-                    platform::CMD_THEME_WHITE,
-                    self.shared.theme == ThemeMode::White,
-                    true,
-                ),
-                platform::MenuItem::item(
-                    t.theme_dark,
-                    "",
-                    platform::CMD_THEME_DARK,
-                    self.shared.theme == ThemeMode::Dark,
-                    true,
-                ),
-            ],
-            4 => vec![
-                platform::MenuItem::item(t.menu_help_item, "F1", platform::CMD_HELP, false, true),
-                platform::MenuItem::item(t.menu_about, "", platform::CMD_ABOUT, false, true),
-            ],
-            _ => Vec::new(),
+        fn native(item: classic::MenuItem) -> platform::MenuItem {
+            let id = match item.command {
+                Command::Mode(mode) => platform::mode_command(mode),
+                Command::Language(Lang::Ru) => platform::CMD_LANG_RU,
+                Command::Language(Lang::En) => platform::CMD_LANG_EN,
+                Command::Theme(ThemeMode::System) => platform::CMD_THEME_SYSTEM,
+                Command::Theme(ThemeMode::White) => platform::CMD_THEME_WHITE,
+                Command::Theme(ThemeMode::Dark) => platform::CMD_THEME_DARK,
+                Command::History => platform::CMD_HISTORY,
+                Command::Grouping => platform::CMD_GROUPING,
+                Command::Copy => platform::CMD_COPY,
+                Command::Paste => platform::CMD_PASTE,
+                Command::Help => platform::CMD_HELP,
+                Command::About => platform::CMD_ABOUT,
+                Command::Separator => return platform::MenuItem::separator(),
+                Command::Worksheets => {
+                    return platform::MenuItem::submenu(
+                        item.label,
+                        item.submenu.into_iter().map(native).collect(),
+                    )
+                }
+            };
+            platform::MenuItem::item(item.label, item.accel, id, item.checked, item.enabled)
         }
+        classic::menu_items(
+            index,
+            self.mode,
+            self.shared.lang,
+            self.shared.theme,
+            self.shared.show_history,
+            self.shared.grouping,
+            index == 1 && platform::clipboard_has_text(),
+        )
+        .into_iter()
+        .map(native)
+        .collect()
     }
 
     fn open_menu(&mut self, index: usize) {
@@ -387,6 +236,7 @@ impl App {
         // Set the mode before resizing: WM_GETMINMAXINFO consults it, so a
         // wide→compact switch must lower the minimum first.
         self.mode = mode;
+        self.shared.show_history = false;
         let (w, h) = self.preferred_client_size(mode);
         platform::set_client_size(self.hwnd, w, h, self.dpi);
         self.shared.client = client_rect(self.hwnd, self.menu_bar_height());
@@ -420,7 +270,12 @@ impl App {
     }
 
     fn toggle_history(&mut self) {
+        if !classic::has_history_popup(self.mode) {
+            return;
+        }
         self.shared.show_history = !self.shared.show_history;
+        self.hot = None;
+        self.pressed = None;
         platform::invalidate(self.hwnd);
     }
 
@@ -453,20 +308,9 @@ impl App {
             }
             return true;
         }
-        let mode = match id {
-            platform::MODE_STANDARD => Some(Mode::Standard),
-            platform::MODE_SCIENTIFIC => Some(Mode::Scientific),
-            platform::MODE_PROGRAMMER => Some(Mode::Programmer),
-            platform::MODE_STATISTICS => Some(Mode::Statistics),
-            platform::MODE_UNIT => Some(Mode::UnitConversion),
-            platform::MODE_DATE => Some(Mode::DateCalculation),
-            platform::MODE_MORTGAGE => Some(Mode::Worksheet(WorksheetKind::Mortgage)),
-            platform::MODE_LEASE => Some(Mode::Worksheet(WorksheetKind::VehicleLease)),
-            platform::MODE_MPG => Some(Mode::Worksheet(WorksheetKind::FuelMpg)),
-            platform::MODE_L100 => Some(Mode::Worksheet(WorksheetKind::FuelL100)),
-            platform::MODE_COORDINATES => Some(Mode::Coordinates),
-            _ => None,
-        };
+        let mode = rustic_calc_app::startup::MODES
+            .into_iter()
+            .find(|&mode| platform::mode_command(mode) == id);
         if let Some(mode) = mode {
             self.switch_mode(mode);
             return true;
@@ -519,16 +363,6 @@ fn menu_layout(widths: &[i32], width: i32, height: i32, scale: f32) -> Vec<Rect>
             r
         })
         .collect()
-}
-
-fn menu_required_width(widths: &[i32], scale: f32) -> i32 {
-    use crate::ui::metrics;
-    let s = |v: f32| crate::ui::dpi::dp_to_px(v, scale);
-    let count = widths.len() as i32;
-    widths.iter().sum::<i32>()
-        + count * s(metrics::MENU_TEXT_PAD_X) * 2
-        + (count - 1).max(0) * s(metrics::MENU_ITEM_GAP)
-        + s(metrics::MENU_EDGE_PAD) * 2
 }
 
 #[cfg(test)]
@@ -596,6 +430,19 @@ mod menu_fit_tests {
 
         app.switch_mode(Mode::Standard);
         app.on_paint(window.1);
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_H};
+        assert!(app.on_char('7'));
+        assert!(app.on_key(VK_H, true));
+        assert!(app.shared.show_history);
+        app.on_paint(window.1);
+        assert!(app.on_key(VK_ESCAPE, false));
+        assert!(!app.shared.show_history);
+        assert_eq!(app.manager.active_ref().unwrap().display(&app.shared), "7");
+        assert!(app.on_key(VK_H, true));
+        let key = app.hits[0].rect;
+        app.on_lbutton_down(key.x + 1, key.y + 1);
+        assert!(app.pressed.is_none());
+        assert!(!app.shared.show_history);
         assert_eq!(app.hits.as_ptr(), storage);
         assert_eq!(app.hits.capacity(), capacity);
         assert!(!app.hits.is_empty());
@@ -719,6 +566,14 @@ mod menu_fit_tests {
                 let width = menu_required_width(&widths, scale);
                 let height = platform::menu_bar_height(dpi, fonts.body_height);
                 let rects = menu_layout(&widths, width, height, scale);
+                assert_eq!(height, s(super::classic::menu_height(scale)));
+                let shared_widths = super::classic::menu_widths(lang, scale);
+                for (rect, measured) in rects.iter().zip(shared_widths) {
+                    assert_eq!(rect.w, s(measured));
+                }
+                let (client_w, _) =
+                    super::classic::client_size(crate::engine::Mode::Standard, scale);
+                assert!(s(client_w) >= width);
                 assert_eq!(rects[0].x, s(metrics::MENU_EDGE_PAD));
                 assert_eq!(
                     width - rects.last().unwrap().right(),
@@ -827,6 +682,23 @@ impl WindowHandler for App {
         let mut ui = Ui::new(&mut canvas, fonts, palette, scale, *hot, *pressed, hits);
         if let Some(view) = manager.active_mut() {
             view.paint(&mut ui, shared);
+            if shared.show_history && classic::has_history_popup(view.mode()) {
+                let w = ui.s(metrics::SIDEBAR_W);
+                let m = ui.s(metrics::MARGIN);
+                let history = view.history();
+                let recent = &history[history.len().saturating_sub(metrics::HISTORY_VISIBLE)..];
+                ui.history(
+                    Rect::new(
+                        shared.client.right() - w - m,
+                        shared.client.y + m,
+                        w,
+                        ui.s(metrics::HISTORY_POPUP_H),
+                    ),
+                    recent,
+                    shared.text().menu_history,
+                    None,
+                );
+            }
         }
         canvas.present();
     }
@@ -856,6 +728,10 @@ impl WindowHandler for App {
                 self.hot = None;
                 platform::invalidate(self.hwnd);
             }
+            return;
+        }
+        if self.shared.show_history {
+            platform::set_hand_cursor(false);
             return;
         }
         if self.hot_menu.take().is_some() {
@@ -893,6 +769,10 @@ impl WindowHandler for App {
             return;
         }
         self.pressed_menu = None;
+        if self.shared.show_history {
+            self.toggle_history();
+            return;
+        }
         let id = Ui::hit_at(&self.hits, x, y).map(|hit| hit.id);
         self.hot = id;
         self.pressed = id;
@@ -910,6 +790,9 @@ impl WindowHandler for App {
             }
             return;
         }
+        if self.shared.show_history {
+            return;
+        }
         let hit = Ui::hit_at(&self.hits, x, y);
         let pressed = self.pressed;
         self.pressed = None;
@@ -925,6 +808,10 @@ impl WindowHandler for App {
     }
 
     fn on_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        if !ctrl && vk == VK_ESCAPE && self.shared.show_history {
+            self.toggle_history();
+            return true;
+        }
         if !ctrl && vk == VK_F10 {
             self.open_menu(0);
             return true;

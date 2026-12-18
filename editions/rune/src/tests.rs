@@ -7,7 +7,7 @@ fn start(mode: Mode, scale: f32) -> Runtime<State> {
         ..LaunchOptions::parse([])
     };
     let state = State::new(options, Date::new(2026, 12, 18).unwrap());
-    let size = window_size(mode, content_scale::logical_scale(scale));
+    let size = window_size(mode, scale);
     let mut rt = app(state, size).headless_runtime(size, Env::new(false, scale));
     rt.frame(0.0);
     rt
@@ -24,10 +24,14 @@ fn ctrl(rt: &mut Runtime<State>, c: char) {
 #[test]
 fn standard_uses_the_classic_grid_at_150_percent() {
     let mut rt = start(Mode::Standard, 1.5);
-    assert_eq!(base_size(Mode::Standard), (307.0, 424.0));
+    let scale = content_scale::physical_scale(1.5);
+    let (w, h) = classic::client_size(Mode::Standard, scale);
     let frame = rt.capture_subtree_pixels("calculator").unwrap();
     let (width, height) = frame.size();
-    assert!(width.abs_diff(351) <= 1 && height.abs_diff(485) <= 1);
+    assert!(
+        width.abs_diff((w * scale).round() as u32) <= 1
+            && height.abs_diff((h * scale).round() as u32) <= 1
+    );
     let seven = rt.presented("key-10").unwrap().0;
     let zero = rt.presented("key-25").unwrap().0;
     let equals = rt.presented("key-24").unwrap().0;
@@ -50,13 +54,38 @@ fn repeated_monitor_moves_keep_the_same_key_targets_and_restore_the_original_siz
     let mut rt = start(Mode::Standard, 1.0);
     for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384, 144, 96] {
         let scale = dpi as f32 / 96.0;
-        let size = window_size(Mode::Standard, content_scale::logical_scale(scale));
+        let size = window_size(Mode::Standard, scale);
         rt.set_viewport(size, scale);
         for _ in 0..3 {
             rt.frame(1.0 / 60.0);
         }
         assert!((rt.input_scale() - content_scale::physical_scale(scale)).abs() < 0.001);
-        assert!((rt.viewport().0 - 307.0).abs() < 0.1);
+        assert!(
+            (rt.viewport().0
+                - classic::client_size(Mode::Standard, content_scale::physical_scale(scale)).0)
+                .abs()
+                < 0.1
+        );
+        use metrics::{DISPLAY_H, GAP, KEY_CELL_H, KEY_CELL_W, KEYPAD_W};
+        let [dx, dy, dw, dh] = rt.presented("readout").unwrap().0;
+        let [x, y, w, h] = rt.presented("key-0").unwrap().0;
+        let width = rt.viewport().0;
+        let tolerance = 1.5 / rt.input_scale();
+        for (actual, expected) in [
+            (dx, MARGIN),
+            (dy, classic::menu_height(rt.input_scale()) + MARGIN),
+            (dw, width - 2.0 * MARGIN),
+            (dh, DISPLAY_H),
+            (x, (width - KEYPAD_W) / 2.0),
+            (y, dy + dh + GAP),
+            (w, KEY_CELL_W),
+            (h, KEY_CELL_H),
+        ] {
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "DPI {dpi} {actual} vs {expected}"
+            );
+        }
         rt.click("key-7"); // C
         rt.click("key-10");
         assert_eq!(
@@ -76,13 +105,14 @@ fn all_mode_chords_and_options_work_with_a_focused_form() {
         ctrl(&mut rt, (shortcut as char).to_ascii_lowercase());
         assert_eq!(rt.state.mode, mode);
     }
-    rt.click("modes");
-    rt.click("mode-0");
+    rt.click("menu-0");
+    rt.click("item-Mode(Standard)");
     assert_eq!(rt.state.mode, Mode::Standard);
-    rt.click("language");
+    rt.click("menu-2");
+    rt.click("item-Language(En)");
     assert_eq!(rt.state.lang, Lang::En);
-    rt.click("options");
-    rt.click("dark");
+    rt.click("menu-3");
+    rt.click("item-Theme(Dark)");
     assert_eq!(rt.state.theme, ThemeMode::Dark);
 }
 
@@ -114,6 +144,158 @@ fn coordinate_inputs_share_a_baseline_when_captions_wrap() {
         for id in ["field-Coordinate(Latitude)", "field-Coordinate(Longitude)"] {
             assert!((baseline(id) - height).abs() <= 1.0);
         }
-        rt.click("language");
+        rt.click("menu-2");
+        rt.click("item-Language(En)");
+    }
+}
+
+#[test]
+fn edit_menu_uses_rune_clipboard_and_does_not_replace_the_keypad() {
+    let board = rune::clipboard::memory();
+    let mut rt = start(Mode::Standard, 1.5);
+    rt.use_clipboard(&board);
+    rt.click("key-10");
+    rt.click("menu-1");
+    assert!(rt.find("key-10").is_some());
+    rt.click("item-Copy");
+    rt.frame(0.0);
+    assert_eq!(board.content().unwrap().text(), "7");
+    board.set_text("234");
+    rt.click("menu-1");
+    rt.frame(0.0);
+    assert!(rt.state.can_paste);
+    rt.click("item-Paste");
+    rt.frame(0.0);
+    assert_eq!(rt.state.copy_text(), "234");
+}
+
+#[test]
+fn menus_handle_mouse_keyboard_and_nested_worksheet_commands() {
+    let mut rt = start(Mode::Standard, 1.5);
+    rt.click("menu-0");
+    rt.click("item-Grouping");
+    assert!(!rt.state.grouping);
+    rt.click("menu-0");
+    rt.click("item-Worksheets");
+    let [x, y, w, h] = rt.presented("worksheets").unwrap().0;
+    let (width, height) = rt.viewport();
+    assert!(
+        x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height,
+        "{x:?} {y:?} {w:?} {h:?} {width:?} {height:?}"
+    );
+    let mode = startup::MODES[7];
+    rt.click(&format!("item-Mode({mode:?})"));
+    assert_eq!(rt.state.mode, mode);
+    rt.click("menu-4");
+    rt.click("item-About");
+    assert!(rt.find("dialog").is_some());
+    rt.click("close-dialog");
+    assert!(rt.state.panel == Panel::Main);
+    rt.key(Key::Function(1).into());
+    rt.frame(0.0);
+    assert!(rt.state.panel == Panel::Help);
+    rt.key(Key::Escape.into());
+    rt.frame(0.0);
+    rt.click("menu-0");
+    for key in [Key::Home, Key::Down, Key::Enter] {
+        rt.key(key.into());
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.mode, Mode::Scientific);
+}
+
+#[test]
+fn form_sidebar_is_shared_but_separate_from_standalone_statistics() {
+    let mut rt = start(Mode::UnitConversion, 1.0);
+    rt.click("stats-10");
+    ctrl(&mut rt, '6');
+    assert_eq!(rt.state.mode, Mode::DateCalculation);
+    rt.click("stats-28");
+    assert_eq!(rt.state.calculator.history(rt.state.mode).len(), 1);
+    ctrl(&mut rt, '4');
+    assert_eq!(rt.state.copy_text(), "0");
+    assert!(rt.state.calculator.history(Mode::Statistics).is_empty());
+}
+
+#[test]
+fn history_opens_at_the_classic_right_inset_and_closes_without_clearing() {
+    use metrics::{HISTORY_POPUP_H, SIDEBAR_W};
+    let mut rt = start(Mode::Standard, 1.0);
+    for id in ["key-10", "key-27", "key-22", "key-24"] {
+        rt.click(id);
+    }
+    ctrl(&mut rt, 'h');
+    let [x, y, w, h] = rt.presented("history-popup").unwrap().0;
+    assert!((x + w + MARGIN - rt.viewport().0).abs() <= 1.0);
+    assert!((y - classic::menu_height(1.0) - MARGIN).abs() <= 1.0);
+    assert_eq!((w, h), (SIDEBAR_W, HISTORY_POPUP_H));
+    rt.key(Key::Escape.into());
+    rt.frame(0.0);
+    assert!(!rt.state.history);
+    assert_eq!(rt.state.copy_text(), "10");
+    ctrl(&mut rt, 'h');
+    rt.click("history-popup");
+    assert!(!rt.state.history);
+}
+
+#[test]
+fn all_themes_paint_win32_faces_gloss_and_readout() {
+    let mut rt = start(Mode::Standard, 1.0);
+    for theme in [ThemeMode::System, ThemeMode::White, ThemeMode::Dark] {
+        rt.update(move |s, _| s.theme = theme);
+        rt.frame(0.0);
+        let p = palette::resolve(theme, false);
+        let (width, _, rgba) = rt
+            .capture_subtree_pixels("calculator")
+            .unwrap()
+            .to_rgba()
+            .unwrap();
+        let sample = |id: &str, dy: usize, expected: u32| {
+            let [x, y, _, _] = rt.presented(id).unwrap().0;
+            let at = (((y as usize + dy) * width as usize) + x as usize + 10) * 4;
+            let actual = &rgba[at..at + 3];
+            let rgb = [
+                color::red(expected),
+                color::green(expected),
+                color::blue(expected),
+            ];
+            assert!(
+                actual.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 2),
+                "{theme:?} {id} {actual:?} != {rgb:?}"
+            );
+        };
+        sample("menu-bar", 2, p.panel);
+        sample("readout", 8, p.display_bg);
+        sample("key-0", 8, p.key_bottom);
+        sample("key-10", 2, p.key_top);
+        sample("key-13", 8, p.op_bottom);
+        sample("key-24", 8, p.eq_bottom);
+        sample("key-24", 2, p.eq_top);
+    }
+}
+
+#[test]
+fn native_caption_uses_shared_title_and_tracks_theme_changes() {
+    let themes = [
+        (ThemeMode::Dark, ColorScheme::Dark),
+        (ThemeMode::White, ColorScheme::Light),
+        (ThemeMode::System, ColorScheme::System),
+    ];
+    for (theme, expected) in themes {
+        let options = LaunchOptions {
+            theme,
+            lang: Lang::En,
+            ..LaunchOptions::parse([])
+        };
+        let state = State::new(options, Date::new(2026, 12, 18).unwrap());
+        let application = app(state, window_size(Mode::Standard, 1.0));
+        assert_eq!(application.spec.title, Lang::En.text().app_title);
+        assert_eq!(application.color_scheme, expected);
+    }
+    let mut rt = start(Mode::Standard, 1.0);
+    for (theme, expected) in themes {
+        rt.click("menu-3");
+        rt.click(&format!("item-Theme({theme:?})"));
+        assert_eq!(rt.core().effective_color_scheme(), expected);
     }
 }

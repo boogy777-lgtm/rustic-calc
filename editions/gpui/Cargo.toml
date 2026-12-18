@@ -15,6 +15,7 @@ gpui = { version = "=0.2.2", default-features = false }
 rustic-calc-app = { path = "../../crates/calc-app" }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Storage_Xps",
     "Win32_System_SystemInformation",

@@ -49,6 +49,7 @@ try {
         & "$PSScriptRoot\Build-Release.ps1" -Edition $edition.Name -BinaryPath $exe -CompilerPath $CompilerPath -OutputDirectory $stage
     }
 
+    & "$PSScriptRoot\Test-EditionParity.ps1" -UiDirectory (Join-Path $stage 'ui')
     & "$PSScriptRoot\Verify-EditionArtifacts.ps1" -Directory $stage
     [IO.Directory]::Move($stage, $OutputDirectory)
     Write-Host "$($editions.Count) locally built editions: $OutputDirectory"

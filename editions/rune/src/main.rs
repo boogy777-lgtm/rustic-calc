@@ -1,39 +1,32 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod calculator;
+#[allow(dead_code)]
+#[path = "../../../src/ui/classic.rs"]
+mod classic;
 #[path = "../../../src/ui/content_scale.rs"]
 mod content_scale;
 mod forms;
-#[allow(dead_code)]
-#[path = "../../../src/ui/metrics.rs"]
-mod metrics;
+mod menu;
 mod platform;
+mod widgets;
 
 use std::cell::Cell;
 
-use rune::tok::{self, type_};
-use rune::{App, AppSpec, Color, Cx, El, Env, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune::{App, AppSpec, ColorScheme, Cx, El, Env, Key, KeyEvent, Tx, col, el, row};
 use rustic_calc_app::actions::Action;
 use rustic_calc_app::engine::Mode;
 use rustic_calc_app::i18n::Lang;
 use rustic_calc_app::keypad::{KeyInput, action_for_char, action_for_key};
-use rustic_calc_app::startup::{self, LaunchOptions, MODES, ThemeMode};
+use rustic_calc_app::startup::{self, LaunchOptions, ThemeMode};
 use rustic_calc_app::units::Date;
 
 use calculator::Calculator;
+use classic::{Command, color, metrics, palette};
 use forms::Forms;
-use metrics::{GAP, GAP_HAIRLINE, MARGIN, RADIUS_PANEL};
-
-const HEADER: f32 = 30.0;
-const MENU_GAP: f32 = 8.0;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Panel {
-    Main,
-    Modes,
-    Options,
-    History,
-}
+use menu::Panel;
+use metrics::{COLUMN_GAP, MARGIN};
+use widgets::Ui;
 
 struct State {
     mode: Mode,
@@ -41,6 +34,8 @@ struct State {
     theme: ThemeMode,
     panel: Panel,
     grouping: bool,
+    history: bool,
+    can_paste: bool,
     calculator: Calculator,
     forms: Forms,
     sizing: Option<(Mode, f32)>,
@@ -56,7 +51,9 @@ impl State {
             lang: options.lang,
             theme: options.theme,
             panel: Panel::Main,
-            grouping: false,
+            grouping: classic::DEFAULT_GROUPING,
+            history: classic::DEFAULT_HISTORY,
+            can_paste: false,
             calculator: Calculator::new(),
             forms: Forms::new(today),
             sizing: None,
@@ -67,15 +64,8 @@ impl State {
     fn set_mode(&mut self, mode: Mode) {
         self.forms.dismiss();
         self.panel = Panel::Main;
+        self.history = false;
         self.mode = mode;
-    }
-
-    fn toggle(&mut self, panel: Panel) {
-        self.panel = if self.panel == panel {
-            Panel::Main
-        } else {
-            panel
-        };
     }
 
     fn apply(&mut self, action: Action) {
@@ -85,69 +75,68 @@ impl State {
             self.forms.apply(self.mode, action);
         }
     }
+
+    fn copy_text(&self) -> String {
+        if Calculator::supports(self.mode) {
+            self.calculator.display(self.mode, self.lang, self.grouping)
+        } else {
+            self.forms.result_text(self.mode, self.lang, self.grouping)
+        }
+    }
+
+    fn paste(&mut self, value: &str) {
+        if self.panel != Panel::Main || value.is_empty() {
+            return;
+        }
+        if Calculator::supports(self.mode) {
+            self.calculator.paste(self.mode, value);
+        } else {
+            self.forms.paste(self.mode, value);
+        }
+    }
 }
 
-fn base_size(mode: Mode) -> (f32, f32) {
-    use metrics::*;
-    let (width, height) = match mode {
-        Mode::Standard | Mode::Statistics => (KEYPAD_W, COMPACT_CONTENT_H),
-        Mode::Scientific => (2.0 * KEYPAD_W + COLUMN_GAP, COMPACT_CONTENT_H),
-        Mode::Programmer => (
-            KEYPAD_WIDE_W + PROGRAMMER_BASE_W,
-            PROGRAMMER_CONTENT_H + HEADER + GAP,
-        ),
-        Mode::UnitConversion | Mode::Worksheet(_) => return (480.0, 424.0),
-        Mode::DateCalculation => return (480.0, 480.0),
-        Mode::Coordinates => return (600.0, 508.0),
-    };
-    (width + MARGIN * 2.0, height + HEADER + MENU_GAP)
-}
-
-fn window_size(mode: Mode, zoom: f32) -> (f32, f32) {
-    let (w, h) = base_size(mode);
+fn window_size(mode: Mode, monitor: f32) -> (f32, f32) {
+    let (w, h) = classic::client_size(mode, content_scale::physical_scale(monitor));
+    let zoom = content_scale::logical_scale(monitor);
     (w * zoom, h * zoom)
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let scale = tx.scale() / s.drawn_zoom.get();
-    let zoom = content_scale::logical_scale(scale);
+    let monitor = tx.scale() / s.drawn_zoom.get();
     if s.sizing
-        .is_some_and(|(mode, last)| mode == s.mode && (last - zoom).abs() < 0.0001)
+        .is_some_and(|(mode, last)| mode == s.mode && (last - monitor).abs() < 0.0001)
     {
         return false;
     }
-    s.sizing = Some((s.mode, zoom));
-    let size = window_size(s.mode, zoom);
+    s.sizing = Some((s.mode, monitor));
+    let size = window_size(s.mode, monitor);
     tx.set_window_size_limits(Some(size), None);
     tx.resize_window_instant(size);
     true
 }
 
-// Handle mode changes before focused editors. Rune keeps IME composition,
+// Mode and menu shortcuts precede focused editors. Rune keeps IME composition,
 // navigation, text selection and editing keys inside the actual input.
 fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     match event.key {
         Key::Command(c) if c.is_ascii() && !event.mods.shift && !event.mods.alt => {
             if let Some(mode) = startup::mode_shortcut(c as u8) {
                 s.set_mode(mode);
-                return true;
+            } else if c == 'c' && !tx.text_focused() && s.panel == Panel::Main {
+                tx.copy(s.copy_text());
+            } else if c == 'h' && classic::has_history_popup(s.mode) {
+                s.command(Command::History, tx);
+            } else {
+                return false;
             }
-            if c == 'c'
-                && !tx.text_focused()
-                && s.panel == Panel::Main
-                && Calculator::supports(s.mode)
-            {
-                tx.copy(s.calculator.display(s.mode, s.lang, s.grouping));
-                return true;
-            }
-            return false;
         }
-        Key::Escape if s.panel != Panel::Main => s.panel = Panel::Main,
+        Key::Function(1) => s.command(Command::Help, tx),
+        Key::Function(10) => s.open_menu(0, tx),
+        _ if s.panel != Panel::Main => return s.panel_key(&event.key, tx),
+        Key::Escape if s.history => s.history = false,
         Key::Escape if s.forms.dismiss() => {}
-        Key::Function(2) if s.mode == Mode::Coordinates => {
-            s.panel = Panel::Main;
-            s.apply(Action::CoordinateInfo);
-        }
+        Key::Function(2) if s.mode == Mode::Coordinates => s.apply(Action::CoordinateInfo),
         _ => return false,
     }
     true
@@ -176,182 +165,81 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Ui {
-    colors: tok::Theme,
-    accent: Color,
-    dark: bool,
-}
-
-impl Ui {
-    fn new(dark: bool) -> Self {
-        Self {
-            colors: tok::theme(dark),
-            accent: tok::accent(0, dark),
-            dark,
-        }
-    }
-
-    fn button(
-        self,
-        key: &str,
-        label: &str,
-        selected: bool,
-        on_press: impl Fn(&mut State) + 'static,
-    ) -> El {
-        let t = self.colors;
-        let fill = if selected {
-            self.accent.alpha(0.18)
-        } else {
-            t.card
-        };
-        el().key(key)
-            .role("button")
-            .label(label)
-            .focusable(true)
-            .h(HEADER)
-            .px(8.0)
-            .center()
-            .radius(RADIUS_PANEL)
-            .fill(fill)
-            .border(1.0, if selected { self.accent } else { t.card_border })
-            .focus_ring(1.5, 1.0, self.accent)
-            .hover(t.control_track)
-            .press(t.control_off)
-            .on_press(on_press)
-            .child(text(label).font(type_::LABEL).color(t.text).truncate())
-    }
-
-    fn header(self, s: &State) -> El {
-        let title = startup::mode_title(s.mode, s.lang);
-        let lang = match s.lang {
-            Lang::Ru => "RU",
-            Lang::En => "EN",
-        };
-        row()
-            .h(HEADER)
-            .gap(GAP)
-            .child(
-                self.button(
-                    "modes",
-                    &format!("≡   {title}"),
-                    s.panel == Panel::Modes,
-                    |s| s.toggle(Panel::Modes),
-                )
-                .grow(1.0),
-            )
-            .child(
-                self.button("language", lang, false, |s| {
-                    s.lang = match s.lang {
-                        Lang::Ru => Lang::En,
-                        Lang::En => Lang::Ru,
-                    };
-                })
-                .w(40.0),
-            )
-            .child(
-                self.button("options", "•••", s.panel == Panel::Options, |s| {
-                    s.toggle(Panel::Options)
-                })
-                .label(s.lang.text().menu_view)
-                .w(40.0),
-            )
-    }
-
-    fn modes(self, s: &State) -> El {
-        let mut menu = col().gap(GAP_HAIRLINE);
-        for (index, mode) in MODES.into_iter().enumerate() {
-            let shortcut = startup::MODE_SHORTCUTS
-                .iter()
-                .find(|(_, candidate)| *candidate == mode)
-                .expect("all modes have shortcuts")
-                .0 as char;
-            let name = startup::mode_title(mode, s.lang);
-            let label = format!("{name}    Ctrl+{shortcut}");
-            menu = menu.child(self.button(
-                &format!("mode-{index}"),
-                &label,
-                mode == s.mode,
-                move |s| s.set_mode(mode),
-            ));
-        }
-        menu
-    }
-
-    fn options(self, s: &State) -> El {
-        let t = s.lang.text();
-        let mut menu = col().gap(GAP).child(
-            text(t.menu_theme)
-                .font(type_::TITLE)
-                .color(self.colors.text),
-        );
-        for (id, label, theme) in [
-            ("system", t.theme_system, ThemeMode::System),
-            ("white", t.theme_white, ThemeMode::White),
-            ("dark", t.theme_dark, ThemeMode::Dark),
-        ] {
-            menu = menu.child(self.button(id, label, s.theme == theme, move |s| {
-                s.theme = theme;
-                s.panel = Panel::Main;
-            }));
-        }
-        menu = menu.child(self.button("grouping", t.menu_grouping, s.grouping, |s| {
-            s.grouping = !s.grouping
-        }));
-        if matches!(
-            s.mode,
-            Mode::Standard | Mode::Scientific | Mode::Statistics | Mode::Programmer
-        ) {
-            menu = menu.child(self.button("history", t.menu_history, false, |s| {
-                s.panel = Panel::History
-            }));
-        }
-        menu
-    }
-}
-
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let zoom = s.sizing.map_or(1.0, |(_, z)| z);
+    let monitor = s.sizing.map_or(1.0, |(_, monitor)| monitor);
+    let zoom = content_scale::logical_scale(monitor);
     cx.zoom(zoom);
     s.drawn_zoom.set(zoom);
-    let ui = Ui::new(s.theme.is_dark(cx.system_dark()));
+    let scale = content_scale::physical_scale(monitor);
+    let ui = Ui {
+        palette: palette::resolve(s.theme, cx.system_dark()),
+        width: cx.window_size().0,
+        height: cx.window_size().1,
+        menu_height: classic::menu_height(scale),
+        scale,
+    };
+    let p = ui.palette;
+    let mut body = row()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(MARGIN)
+        .gradient(Ui::color(p.bg_top), Ui::color(p.bg_bottom));
+    if Calculator::supports(s.mode) {
+        body = body.child(s.calculator.view(s.mode, s.lang, s.grouping, ui));
+    } else {
+        if classic::has_sidebar(s.mode) {
+            body = body
+                .gap(COLUMN_GAP)
+                .child(s.calculator.sidebar(s.mode, s.lang, ui));
+        }
+        body = body.child(
+            s.forms
+                .view(s.mode, s.lang, ui, s.grouping)
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    }
+    if s.panel != Panel::Main || s.history {
+        body = body.child(
+            el().key("dismiss-panel")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .on_press(|s: &mut State| {
+                    s.panel = Panel::Main;
+                    s.history = false;
+                }),
+        );
+    }
     let root = col()
         .key("calculator")
         .w_full()
         .h_full()
-        .padding(MARGIN)
-        .gap(MENU_GAP)
-        .fill(ui.colors.bg)
-        .child(ui.header(s));
-    if s.panel == Panel::Main && Calculator::supports(s.mode) {
-        return root
-            .on_paste(|s: &mut State, value, _| s.calculator.paste(s.mode, value))
-            .child(s.calculator.view(s.mode, s.lang, s.grouping, ui));
+        .fill(Ui::color(p.panel))
+        .on_paste(|s: &mut State, value, _| s.paste(value))
+        .child(ui.menu_bar(s))
+        .child(body);
+    ui.overlay(root, s)
+}
+
+fn color_scheme(theme: ThemeMode) -> ColorScheme {
+    match theme {
+        ThemeMode::System => ColorScheme::System,
+        ThemeMode::White => ColorScheme::Light,
+        ThemeMode::Dark => ColorScheme::Dark,
     }
-    let body = match s.panel {
-        Panel::Modes => ui.modes(s),
-        Panel::Options => ui.options(s),
-        Panel::History => s.calculator.history(s.mode, s.lang, ui),
-        Panel::Main => s.forms.view(s.mode, s.lang, ui, s.grouping),
-    };
-    root.child(
-        col()
-            .key(format!("panel-{}", startup::mode_index(s.mode)))
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body),
-    )
 }
 
 fn app(state: State, size: (f32, f32)) -> App<State> {
+    let scheme = color_scheme(state.theme);
     AppSpec {
         min_size: Some(size),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::without_init("Rustic Calc (Rune)", size, view)
+        ..AppSpec::without_init(state.lang.text().app_title, size, view)
     }
     .with_state(state)
+    .color_scheme(scheme)
     .on_key_capture(capture)
     .args([])
 }
@@ -360,7 +248,7 @@ fn main() -> Result<(), String> {
     let mut options = LaunchOptions::parse(std::env::args().skip(1));
     let screenshot = options.screenshot.take();
     let scale = platform::initial_scale();
-    let size = window_size(options.mode, content_scale::logical_scale(scale));
+    let size = window_size(options.mode, scale);
     let app = app(State::new(options, platform::today()), size);
     if let Some(path) = screenshot {
         let mut runtime =

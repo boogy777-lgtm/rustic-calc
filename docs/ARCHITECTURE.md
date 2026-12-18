@@ -5,6 +5,7 @@ Win32: main -> app -> views -> rustic-calc-app
                      |   ui -> platform-safe resources
                      +------> platform (Win32 boundary)
 Slint / GPUI / Rune: frontend adapter -> rustic-calc-app
+All four renderers -> src/ui/classic.rs -> metrics, palette, menu measurements
 ```
 
 This is a source-level application architecture, not a stable binary plugin ABI.
@@ -44,6 +45,30 @@ crate. See [local edition packaging](RELEASING.md#local-four-edition-bundle).
 Win32 handle types/notification constants in views are permitted compatibility
 types; unsafe API calls stay behind safe helpers.
 
+### Win32 presentation contract
+
+The Win32 interface is the reference for all eleven modes. Every binary compiles
+the same [classic.rs](../src/ui/classic.rs). It owns the menu tree and state,
+calculator and sidebar dimensions, keypad placement, selector order, button
+states and defaults. The key definitions in `rustic_calc_app::actions` supply
+labels, spans and commands. The renderers use [metrics.rs](../src/ui/metrics.rs)
+for distances and typography and [palette.rs](../src/ui/palette.rs) for color.
+The adapters convert GDI COLORREF values at the rendering boundary.
+
+Windows measures Segoe UI once per content scale in
+[menu_metrics.rs](../src/platform/menu_metrics.rs). The widest of the Russian
+and English menus sets a common minimum width. The measured line height and
+padding determine the top of the content. The standard display stretches
+between the margins while the centered 5 × 6 keypad retains its design size.
+Scientific mode adds the angle selector and functions to its left. Programmer
+mode adds two bit rows, base and word-size selectors and an eight-column grid.
+Statistics uses the history, readout and statistics keys shared by the unit,
+date and worksheet sidebars. Coordinates uses the full width for editing.
+
+Each adapter binds this structure to native toolkit controls and events.
+The Windows build compares rendered client areas against Win32 with
+[scripts/Test-EditionParity.ps1](../scripts/Test-EditionParity.ps1).
+
 ### Rune adapter
 
 `editions/rune` pins the Anomaly UI framework by Git revision. The view uses
@@ -77,6 +102,6 @@ Grid partitions
 must consume all pixels and span keys must use shared edges. Native RECTs and
 font/scrollbar metrics are already physical; never multiply them again.
 
-Theme colors come from `Palette`; visible text from `i18n::Text`. Independent
-local layout choices may be named constants, but derived sizes must be formulas
-over shared tokens. Category/command identity must not depend on translated names.
+Use `i18n::Text` for visible strings and stable IDs for categories and commands.
+Change shared presentation rules in Win32 first. Derive toolkit sizes from
+the same tokens and keep toolkit-specific code limited to rendering and input.

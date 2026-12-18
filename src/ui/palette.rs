@@ -1,6 +1,8 @@
 //! Neutral reconstructed skins. No original artwork is embedded here.
 
-use super::color::{rgb, Color};
+use super::color::Color;
+
+use super::color::rgb;
 
 pub use rustic_calc_app::startup::ThemeMode;
 

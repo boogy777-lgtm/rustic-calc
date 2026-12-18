@@ -15,8 +15,8 @@ Internal Rust interfaces may change between versions; do not promise ABI stabili
 3. Add the Win32 `View` in `src/views/` and corresponding frontend adapters.
    On Win32 implement `mode`, `paint`, `action` and the necessary `command` and
    lifecycle methods. Keep control creation, focus and geometry in the frontend.
-4. Register the mode in `startup::MODES`, the CLI parser and the applicable
-   frontend menus, view factories and content sizes. Preserve the original ten
+4. Register the mode in `startup::MODES`, the CLI parser and the view factories.
+   Define its menu entry and client size once in `src/ui/classic.rs`. Preserve the original ten
    number shortcuts and Ctrl+G for coordinates; do not overwrite an existing
    slot or hotkey. Extend registration and smoke tests coherently.
 5. Use `Shared::edit`/`combo`, shared widgets and `Action`; do not invent native
@@ -26,8 +26,8 @@ Internal Rust interfaces may change between versions; do not promise ABI stabili
    never compare display labels to select functionality.
 7. Sync native input on EN_CHANGE, invalidate only relevant result areas when
    practical, and retain uncalculated edits through mode/theme/DPI changes.
-8. Provide default/minimum sizing derived from layout tokens and measured text;
-   verify 75–400% DPI, span coverage, empty/error/dirty states and all solve targets.
+8. Derive geometry and colors from the Win32 metrics and palette for each toolkit.
+   Verify 75–400% DPI, span coverage, empty/error/dirty states and all solve targets.
 9. Update menu/help/README/tests/architecture notes in the same PR.
 
 ## Required tests

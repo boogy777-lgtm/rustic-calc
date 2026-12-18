@@ -1,7 +1,7 @@
 use crate::actions::{stats_keys, Action};
 use crate::engine::{AngleMode, StatsState};
 use crate::i18n::Text;
-use crate::ui::{metrics, Rect, Ui};
+use crate::ui::{classic, metrics, Rect, Ui};
 
 pub fn sidebar(ui: &mut Ui, rect: Rect, stats: &StatsState, text: &Text, count: Option<usize>) {
     let gap = ui.s(metrics::GAP);
@@ -43,11 +43,7 @@ fn angle_cells(rect: Rect, scale: f32, count: usize) -> Vec<Rect> {
 
 pub fn angle_selector(ui: &mut Ui, rect: Rect, angle: AngleMode, text: &Text) {
     ui.panel(rect);
-    let modes = [
-        (AngleMode::Degrees, text.angle_degrees),
-        (AngleMode::Radians, text.angle_radians),
-        (AngleMode::Gradians, text.angle_grads),
-    ];
+    let modes = classic::angles(text);
     for (cell, (mode, label)) in angle_cells(rect, ui.scale, modes.len())
         .into_iter()
         .zip(modes)

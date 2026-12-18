@@ -16,6 +16,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 #[path = "../../../src/platform/png.rs"]
 mod png;
+#[path = "../../../src/platform/titlebar.rs"]
+mod titlebar;
 
 struct WindowSearch {
     process_id: u32,
@@ -62,6 +64,14 @@ fn find_unique_app_window(title: &'static str) -> Result<HWND, String> {
             "expected one visible GPUI top-level window titled {title:?}, found {}",
             search.matches.len()
         )),
+    }
+}
+
+/// Only change the frame belonging to this instance. Other editions can have
+/// exactly the same title, even when running side by side.
+pub(super) fn set_titlebar_theme(title: &'static str, dark: bool) {
+    if let Ok(hwnd) = find_unique_app_window(title) {
+        titlebar::set_dark_titlebar(hwnd, dark);
     }
 }
 

@@ -16,3 +16,8 @@ pub const fn green(color: Color) -> u8 {
 pub const fn blue(color: Color) -> u8 {
     ((color >> 16) & 0xff) as u8
 }
+
+/// Packed RGB used by the non-GDI backends.
+pub const fn to_rgb(color: Color) -> u32 {
+    rgb(blue(color), green(color), red(color))
+}

@@ -18,7 +18,7 @@ use crate::engine::{Mode, StatsState};
 use crate::i18n::{Lang, Text};
 use crate::platform;
 use crate::ui::palette::ThemeMode;
-use crate::ui::{metrics, Rect, Ui};
+use crate::ui::{classic, metrics, Rect, Ui};
 use rustic_calc_app::keypad::{apply_statistics, KeyInput};
 use rustic_calc_app::startup::{mode_index as index, MODES};
 
@@ -58,8 +58,8 @@ impl Shared {
             scale: 1.0,
             hfont: std::ptr::null_mut(),
             memory: 0.0,
-            grouping: true,
-            show_history: false,
+            grouping: classic::DEFAULT_GROUPING,
+            show_history: classic::DEFAULT_HISTORY,
             sidebar: StatsState::new(),
             client: Rect::new(0, 0, 0, 0),
             lang: Lang::default(),
@@ -148,6 +148,9 @@ pub trait View {
     fn char(&mut self, _ch: char, _shared: &mut Shared) -> bool {
         false
     }
+    fn history(&self) -> &[String] {
+        &[]
+    }
     fn display(&self, _shared: &Shared) -> String {
         String::new()
     }
@@ -227,40 +230,6 @@ impl ViewManager {
     }
 }
 
-pub fn mode_client_size(mode: Mode, menu_height: i32) -> (i32, i32) {
-    let (width, height) = match mode {
-        Mode::Standard => (
-            metrics::MARGIN * 2.0 + metrics::KEYPAD_W,
-            metrics::COMPACT_CONTENT_H,
-        ),
-        Mode::Scientific => (
-            metrics::MARGIN * 2.0 + metrics::KEYPAD_W * 2.0 + metrics::COLUMN_GAP,
-            metrics::COMPACT_CONTENT_H,
-        ),
-        Mode::Programmer => (
-            metrics::MARGIN * 2.0
-                + metrics::PROGRAMMER_BASE_W
-                + metrics::COLUMN_GAP
-                + metrics::KEYPAD_WIDE_W,
-            metrics::PROGRAMMER_CONTENT_H,
-        ),
-        Mode::Statistics => (
-            metrics::MARGIN * 2.0 + metrics::SIDEBAR_W,
-            metrics::FORM_CONTENT_H,
-        ),
-        Mode::Coordinates => (metrics::COORDINATE_CONTENT_W, metrics::COORDINATE_CONTENT_H),
-        Mode::UnitConversion | Mode::DateCalculation | Mode::Worksheet(_) => (
-            metrics::MARGIN * 3.0
-                + metrics::SIDEBAR_W
-                + metrics::KEYPAD_W * 2.0
-                + metrics::COLUMN_GAP,
-            metrics::FORM_CONTENT_H,
-        ),
-    };
-    // Reserve content independently from the font-measured menu bar.
-    (width as i32, height as i32 + menu_height)
-}
-
 #[cfg(test)]
 mod registration_tests {
     use super::*;
@@ -285,7 +254,7 @@ mod registration_tests {
         for (slot, mode) in modes.into_iter().enumerate() {
             assert_eq!(index(mode), slot);
             assert_eq!(create(mode).mode(), mode);
-            let (width, height) = mode_client_size(mode, 30);
+            let (width, height) = classic::mode_client_size(mode, 30);
             assert!(width > 0 && height > 30);
         }
     }

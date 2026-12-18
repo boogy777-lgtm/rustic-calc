@@ -25,11 +25,6 @@ impl DpiScale {
     pub fn px(self, logical_dp: f32) -> i32 {
         dp_to_px(logical_dp, self.factor())
     }
-
-    /// Conservative conversion of a measured physical minimum, not geometry.
-    pub fn minimum_dp(self, measured_px: i32) -> i32 {
-        (measured_px as f32 / self.factor()).ceil() as i32
-    }
 }
 
 pub fn dp_to_px(logical_dp: f32, factor: f32) -> i32 {
@@ -49,7 +44,10 @@ mod tests {
             let expected = content_scale::physical_scale(dpi as f32 / 96.0);
             assert_eq!(scale.factor(), expected);
             for measured in [1, 17, 51, 287, 483] {
-                assert!(scale.px(scale.minimum_dp(measured) as f32) >= measured);
+                assert!(
+                    scale.px(super::super::classic::minimum_dp(measured, scale.factor()))
+                        >= measured
+                );
             }
         }
         assert_eq!(DpiScale::new(0).dpi(), BASE_DPI);

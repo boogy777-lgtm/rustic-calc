@@ -115,6 +115,14 @@ changes, and that System theme follows Windows. Use a test account or VM for
 clipboard and system changes. Keep software layout checks at
 72/96/120/144/168/192/240/288/384 DPI and record physical monitor transitions
 separately. A PNG-only or synthetic-input pass does not certify those checks.
+
+`scripts/Test-EditionParity.ps1` compares the other three editions against
+the Win32 captures in the same build. It checks all default client sizes
+with a two-pixel tolerance, then samples the standard menu, background,
+display, memory, digits, operators and equals key in both languages and all
+three themes. These probes exclude glyphs and rounded edges. Review the
+screenshots for clipped text and test keyboard navigation separately.
+
 The edition build also runs `scripts/Test-SlintDpi.ps1 -BinaryPath <Slint.exe>`
 to check frame geometry for Standard and WGS84 → MSK using the Slint
 backend's synthetic scale override.

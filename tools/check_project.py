@@ -25,6 +25,13 @@ def check_edition(name, version, errors):
     if not path.is_file() or not lock.is_file():
         errors.append(f'{name}: edition must have an independent manifest and lockfile.')
         return
+    # All toolkits compile the Win32 source directly. A copied palette or
+    # menu can pass a screenshot test once and then silently drift.
+    entry = path.parent / 'src' / 'main.rs'
+    shared = ROOT / 'src' / 'ui' / 'classic.rs'
+    imports = re.findall(r'#\[path\s*=\s*"([^"]+)"\]\s*mod classic;', entry.read_text(encoding='utf-8'))
+    if len(imports) != 1 or (entry.parent / imports[0]).resolve() != shared or not shared.is_file():
+        errors.append(f'{name}: import the shared Win32 presentation from src/ui/classic.rs.')
     if name == 'rune':
         packages = tomllib.loads(lock.read_text(encoding='utf-8'))['package']
         rev = RUNE_PIN['rev']
