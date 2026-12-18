@@ -351,7 +351,7 @@ impl AppState {
             Mode::Standard => Vec::new(),
             Mode::Scientific => vec![field(
                 ID_ANGLE,
-                t.angle_degrees,
+                i18n::category(self.lang, "Angle"),
                 "",
                 1,
                 vec![
@@ -1627,6 +1627,28 @@ mod tests {
                 !state.fields().is_empty() || !primary_key_specs(mode, state.text()).is_empty();
             assert!(has_controls, "missing Slint controls for {mode:?}");
             assert!(!state.status().0.contains("not connected"));
+        }
+    }
+
+    #[test]
+    fn keypad_selectors_share_one_row_and_retain_the_selected_units() {
+        let mut state = state();
+        for lang in [Lang::Ru, Lang::En] {
+            state.lang = lang;
+            state.mode = Mode::Scientific;
+            state.set_selection(ID_ANGLE, 1);
+            let fields = state.fields();
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields[0].label.as_str(), i18n::category(lang, "Angle"));
+            assert_eq!(fields[0].selected, 1);
+
+            state.mode = Mode::Programmer;
+            state.set_selection(ID_PROG_BASE, 0);
+            state.set_selection(ID_PROG_WORD, 3);
+            let fields = state.fields();
+            assert_eq!(fields.len(), 2);
+            assert_eq!((fields[0].id, fields[0].selected), (ID_PROG_BASE, 0));
+            assert_eq!((fields[1].id, fields[1].selected), (ID_PROG_WORD, 3));
         }
     }
 

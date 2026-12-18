@@ -376,8 +376,21 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.fields.length > 0: ScrollView {
-                    vertical-stretch: root.keys.length > 0 ? 0 : 1;
+                // Keep the angle or base and word-size selectors in view above the keypad.
+                if root.fields.length > 0 && root.keys.length > 0: HorizontalLayout {
+                    spacing: 10px;
+                    vertical-stretch: 0;
+                    for field in root.fields: FieldRow {
+                        field: field;
+                        horizontal-stretch: 1;
+                        foreground: root.foreground;
+                        muted: root.muted;
+                        selection-changed(id, index) => { root.request-field-selection(id, index); }
+                    }
+                }
+
+                if root.fields.length > 0 && root.keys.length == 0: ScrollView {
+                    vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 7px;
                         for field in root.fields: FieldRow {
