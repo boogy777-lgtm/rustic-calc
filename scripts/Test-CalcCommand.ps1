@@ -35,6 +35,8 @@ function Assert-Launch([string] $name, [string] $profileBody) {
     Remove-Item -LiteralPath $frame
 }
 try {
+    $empty = Invoke-Setup Status
+    Assert ($null -eq $empty.SourceExecutable -and -not $empty.Registered) 'Unexpected command owner before install.'
     & $script Install -CalculatorPath $CalculatorPath -InstallDirectory $install -RegistrySubKey $profileKey -WhatIf
     Assert (-not (Test-Path -LiteralPath $install)) 'WhatIf created files.'
     Invoke-Setup Install

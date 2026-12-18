@@ -116,12 +116,18 @@ try {
     $profile = Get-Profile
     $registered = Test-HasHook $profile.Value
     if ($Action -eq 'Status') {
+        # Windows PowerShell 5.1 cannot parse an inline if without else
+        # before the next field of a hashtable.
+        $source = $null
+        if ($null -ne $state -and $null -ne $state.PSObject.Properties['SourceExecutable']) {
+            $source = $state.SourceExecutable
+        }
         [pscustomobject]@{
             Registered = $registered
             LauncherExists = [IO.File]::Exists((Join-Path $InstallDirectory 'calc.cmd'))
             RussianLauncherExists = [IO.File]::Exists((Join-Path $InstallDirectory 'калькулятор.cmd'))
             CalculatorExists = [IO.File]::Exists((Join-Path $InstallDirectory 'calc1.exe'))
-            SourceExecutable = if ($null -ne $state -and $null -ne $state.PSObject.Properties['SourceExecutable']) { $state.SourceExecutable }
+            SourceExecutable = $source
             InstallDirectory = $InstallDirectory
             Profile = 'HKCU\' + $RegistrySubKey + '\AutoRun'
             BackupExists = $null -ne $state
