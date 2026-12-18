@@ -3,22 +3,27 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use rustic_calc_app::{
     actions::{self, Action, KeySpec, KeyStyle},
     coordinate_session::{CoordinateInputField, CoordinateSession, CoordinateTemplateSelection},
-    coordinates::catalogue,
     date::{DateError, DateField, DateMode, DateOperation, DateOutcome, DateSession},
-    engine::{self, AngleMode, Mode, StatsState, WorksheetKind},
+    engine::{self, Mode, StatsState, WorksheetKind},
     i18n::{self, Lang, Text},
     keypad::{
         action_for_char, action_for_key, apply_statistics, ArithmeticSession, KeyInput,
         ProgrammerSession,
     },
-    startup::{mode_shortcut, mode_title, LaunchOptions, ThemeMode, MODES},
+    startup::{mode_index, mode_shortcut, LaunchOptions, ThemeMode, MODES},
     unit_session::{ConversionResult, DcsLoopError, UnitField, UnitIndex, UnitSession},
     units::{self, Date},
     worksheet::WorksheetSession,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use crate::{AppWindow, FieldSpec, KeyCell, Palette};
+use crate::{
+    classic::{self, coordinate_text, metrics, palette, Command},
+    presentation, AppWindow, Classic, FieldSpec, KeyCell, Palette,
+};
+
+mod forms;
+mod menu;
 
 const ID_DATE_MODE: i32 = 300;
 const ID_FROM: i32 = 301;
@@ -46,10 +51,16 @@ const ID_COORD_LONGITUDE: i32 = 404;
 const ID_COORD_HEIGHT: i32 = 405;
 const ID_COORD_NORTHING: i32 = 406;
 const ID_COORD_EASTING: i32 = 407;
+const ID_LOOP_PANEL: i32 = 429;
+const ID_UNIT_RESULT: i32 = 430;
 const ID_LOOP_RESULT_BASE: i32 = 431;
 const ID_DATE_RESULT_BASE: i32 = 440;
 const ID_WORKSHEET_RESULT: i32 = 450;
 const ID_COORD_SOURCE: i32 = 460;
+const ID_COORD_ACCURACY: i32 = 461;
+const ID_COORD_SESSION: i32 = 462;
+const ID_COORD_TITLE: i32 = 463;
+const ID_COORD_HELP: i32 = 464;
 const ID_CALCULATE: i32 = -100;
 const ID_COORD_RESET: i32 = -101;
 const ID_COORD_INFO: i32 = -102;
@@ -65,12 +76,14 @@ struct AppState {
     grouping: bool,
     show_history: bool,
     show_about: bool,
+    show_help: bool,
     show_coordinate_help: bool,
     memory: f64,
     standard: ArithmeticSession,
     scientific: ArithmeticSession,
     programmer: ProgrammerSession,
     statistics: StatsState,
+    sidebar: StatsState,
     unit: UnitSession,
     date: DateSession,
     worksheets: [WorksheetSession; 4],
@@ -98,15 +111,17 @@ impl AppState {
             lang: options.lang,
             theme: options.theme,
             system_dark: false,
-            grouping: true,
-            show_history: false,
+            grouping: classic::DEFAULT_GROUPING,
+            show_history: classic::DEFAULT_HISTORY,
             show_about: false,
+            show_help: false,
             show_coordinate_help: false,
             memory: 0.0,
             standard: ArithmeticSession::new(false),
             scientific: ArithmeticSession::new(true),
             programmer: ProgrammerSession::new(),
             statistics: StatsState::new(),
+            sidebar: StatsState::new(),
             unit: UnitSession::new(),
             date: DateSession::new(today),
             worksheets: kinds.map(WorksheetSession::new),
@@ -151,6 +166,7 @@ impl AppState {
             .copied()
             .unwrap_or(Mode::Standard);
         self.show_coordinate_help = false;
+        self.show_history = false;
     }
 
     fn set_field_text(&mut self, id: i32, value: String) {
@@ -213,23 +229,21 @@ impl AppState {
                 DateOperation::Add
             }),
             ID_ANGLE => {
-                self.scientific.angle = match index {
-                    1 => AngleMode::Radians,
-                    2 => AngleMode::Gradians,
-                    _ => AngleMode::Degrees,
+                if let Some((angle, _)) = classic::angles(self.text()).get(index) {
+                    self.scientific.angle = *angle;
                 }
             }
             ID_PROG_BASE => {
-                self.programmer.apply(
-                    Action::ProgBase([16, 10, 8, 2].get(index).copied().unwrap_or(10)),
-                    &mut self.memory,
-                );
+                if let Some((base, _)) = classic::bases(self.text()).get(index) {
+                    self.programmer
+                        .apply(Action::ProgBase(*base), &mut self.memory);
+                }
             }
             ID_PROG_WORD => {
-                self.programmer.apply(
-                    Action::ProgWord([64, 32, 16, 8].get(index).copied().unwrap_or(64)),
-                    &mut self.memory,
-                );
+                if let Some((word, _)) = classic::words(self.text()).get(index) {
+                    self.programmer
+                        .apply(Action::ProgWord(*word), &mut self.memory);
+                }
             }
             ID_UNIT_CATEGORY => {
                 if let Some(category) = self.unit.categories().get(index) {
@@ -290,15 +304,17 @@ impl AppState {
             Mode::Standard => self.standard.apply(action, self.lang, &mut self.memory),
             Mode::Scientific => self.scientific.apply(action, self.lang, &mut self.memory),
             Mode::Programmer => self.programmer.apply(action, &mut self.memory),
-            Mode::Statistics => {
-                let current = self.statistics.current_value();
-                apply_statistics(
-                    action,
-                    self.lang,
-                    &mut self.statistics,
-                    &mut self.memory,
-                    current,
-                );
+            Mode::Statistics
+            | Mode::UnitConversion
+            | Mode::DateCalculation
+            | Mode::Worksheet(_) => {
+                let stats = if self.mode == Mode::Statistics {
+                    &mut self.statistics
+                } else {
+                    &mut self.sidebar
+                };
+                let current = stats.current_value();
+                apply_statistics(action, self.lang, stats, &mut self.memory, current);
             }
             _ => {}
         }
@@ -337,69 +353,28 @@ impl AppState {
         }
     }
 
-    fn set_grouping(&mut self, grouping: bool) {
-        self.grouping = grouping;
-    }
-
-    fn set_history_visible(&mut self, visible: bool) {
-        self.show_history = visible;
-    }
-
     fn fields(&self) -> Vec<FieldSpec> {
         let t = self.text();
         let mut fields = match self.mode {
             Mode::Standard => Vec::new(),
-            Mode::Scientific => vec![field(
+            Mode::Scientific => vec![selection(
                 ID_ANGLE,
-                t.angle_degrees,
-                "",
-                1,
-                vec![
-                    t.angle_degrees.to_owned(),
-                    t.angle_radians.to_owned(),
-                    t.angle_grads.to_owned(),
-                ],
-                match self.scientific.angle {
-                    AngleMode::Degrees => 0,
-                    AngleMode::Radians => 1,
-                    AngleMode::Gradians => 2,
-                },
-                -1,
+                i18n::category(self.lang, "Angle"),
+                &classic::angles(t),
+                self.scientific.angle,
             )],
             Mode::Programmer => vec![
-                field(
+                selection(
                     ID_PROG_BASE,
                     t.base,
-                    "",
-                    1,
-                    vec![
-                        t.hex.to_owned(),
-                        t.dec.to_owned(),
-                        t.oct.to_owned(),
-                        t.bin.to_owned(),
-                    ],
-                    [16, 10, 8, 2]
-                        .iter()
-                        .position(|base| *base == self.programmer.state.base)
-                        .unwrap_or(1),
-                    -1,
+                    &classic::bases(t),
+                    self.programmer.state.base,
                 ),
-                field(
+                selection(
                     ID_PROG_WORD,
                     t.word_size,
-                    "",
-                    1,
-                    vec![
-                        t.qword.to_owned(),
-                        t.dword.to_owned(),
-                        t.word.to_owned(),
-                        t.byte.to_owned(),
-                    ],
-                    [64, 32, 16, 8]
-                        .iter()
-                        .position(|word| *word == self.programmer.state.word)
-                        .unwrap_or(0),
-                    -1,
+                    &classic::words(t),
+                    self.programmer.state.word,
                 ),
             ],
             Mode::Statistics => Vec::new(),
@@ -433,16 +408,6 @@ impl AppState {
             .iter()
             .map(|item| i18n::unit(self.lang, item.name).to_owned())
             .collect::<Vec<_>>();
-        let from_label = if self.lang == Lang::En {
-            "From unit"
-        } else {
-            "Единица (из)"
-        };
-        let to_label = if self.lang == Lang::En {
-            "To unit"
-        } else {
-            "Единица (в)"
-        };
         let mut fields = vec![
             field(
                 ID_UNIT_CATEGORY,
@@ -464,16 +429,17 @@ impl AppState {
             ),
             field(
                 ID_UNIT_FROM,
-                from_label,
+                t.from,
                 "",
                 1,
                 unit_options.clone(),
                 self.unit.from_index().get(),
                 -1,
             ),
+            field(ID_UNIT_RESULT, t.to, "", 2, Vec::new(), 0, -1),
             field(
                 ID_UNIT_TO,
-                to_label,
+                t.to,
                 "",
                 1,
                 unit_options,
@@ -484,7 +450,7 @@ impl AppState {
 
         if category.id == units::CategoryId::DcsSignals {
             fields.extend([
-                field(-2, t.dcs_loop_title, "", 2, Vec::new(), 0, -1),
+                field(ID_LOOP_PANEL, t.dcs_loop_title, "", 2, Vec::new(), 0, -1),
                 field(
                     ID_LOOP_VOLTAGE,
                     t.dcs_loop_voltage,
@@ -506,16 +472,6 @@ impl AppState {
                 field(ID_LOOP_RESULT_BASE, "R", "", 2, Vec::new(), 0, -1),
                 field(ID_LOOP_RESULT_BASE + 1, "P", "", 2, Vec::new(), 0, -1),
                 field(ID_LOOP_RESULT_BASE + 2, "E24", "", 2, Vec::new(), 0, -1),
-                field(
-                    ID_LOOP_RESULT_BASE + 3,
-                    t.dcs_loop_current,
-                    "",
-                    2,
-                    Vec::new(),
-                    0,
-                    -1,
-                ),
-                field(ID_LOOP_RESULT_BASE + 4, "P", "", 2, Vec::new(), 0, -1),
             ]);
         }
         fields
@@ -682,17 +638,10 @@ impl AppState {
     fn coordinate_fields(&self) -> Vec<FieldSpec> {
         let text = i18n::coordinates::text(self.lang);
         if self.show_coordinate_help {
-            let help = format!(
-                "{}\n\n{}: {}\n{}: {}\n\n{}",
-                text.help,
-                text.source,
-                catalogue::SOURCE,
-                text.revision,
-                catalogue::REVISION,
-                catalogue::LICENSE
-            );
+            let help = coordinate_text::help(self.lang);
             return vec![
-                field(-1, text.title, help, 4, Vec::new(), 0, -1),
+                field(ID_COORD_TITLE, text.title, "", 6, Vec::new(), 0, -1),
+                field(ID_COORD_HELP, text.title, help, 4, Vec::new(), 0, -1),
                 field(0, text.back, "", 5, Vec::new(), 0, ID_COORD_INFO),
             ];
         }
@@ -723,6 +672,7 @@ impl AppState {
                 .unwrap_or(0),
         };
         vec![
+            field(ID_COORD_TITLE, text.title, "", 6, Vec::new(), 0, -1),
             field(
                 ID_COORD_REGION,
                 text.region,
@@ -781,7 +731,9 @@ impl AppState {
             field(1, text.reset, "", 5, Vec::new(), 0, ID_COORD_RESET),
             field(ID_COORD_NORTHING, text.northing, "", 2, Vec::new(), 0, -1),
             field(ID_COORD_EASTING, text.easting, "", 2, Vec::new(), 0, -1),
-            field(ID_COORD_SOURCE, text.accuracy, "", 2, Vec::new(), 0, -1),
+            field(ID_COORD_SOURCE, "", "", 2, Vec::new(), 0, -1),
+            field(ID_COORD_ACCURACY, "", text.accuracy, 2, Vec::new(), 0, -1),
+            field(ID_COORD_SESSION, "", text.session, 2, Vec::new(), 0, -1),
             field(2, text.info, "", 5, Vec::new(), 0, ID_COORD_INFO),
         ]
     }
@@ -791,24 +743,32 @@ impl AppState {
     fn for_each_result(&self, mut update: impl FnMut(i32, String)) {
         match self.mode {
             Mode::UnitConversion => {
+                update(ID_UNIT_RESULT, self.unit_result());
                 let Some(result) = self.unit.dcs_loop_result() else {
                     return;
                 };
                 let values = match result {
                     Ok(result) => [
-                        units::format_resistance(result.resistance, self.grouping),
-                        format!("{} W", engine::format_number(result.power, self.grouping)),
-                        units::format_resistance(result.standard_resistance, self.grouping),
                         format!(
-                            "{} mA",
+                            "R = {}",
+                            units::format_resistance(result.resistance, self.grouping)
+                        ),
+                        format!(
+                            "P = {} W  ·  ≥ {} W",
+                            engine::format_number(result.power, self.grouping),
+                            engine::format_number(result.recommended_wattage, self.grouping)
+                        ),
+                        format!(
+                            "E24: {} → {} mA",
+                            units::format_resistance(result.standard_resistance, self.grouping),
                             engine::format_number(result.actual_current_ma, self.grouping)
                         ),
-                        format!(
-                            "{} W",
-                            engine::format_number(result.recommended_wattage, false)
-                        ),
                     ],
-                    Err(_) => std::array::from_fn(|_| String::new()),
+                    Err(_) => [
+                        "R = —".into(),
+                        "P = —".into(),
+                        self.text().loop_positive_values.into(),
+                    ],
                 };
                 for (index, value) in values.into_iter().enumerate() {
                     update(ID_LOOP_RESULT_BASE + index as i32, value);
@@ -856,30 +816,20 @@ impl AppState {
                 update(
                     ID_COORD_NORTHING,
                     output
-                        .map(|point| engine::format_number(point.northing_m, self.grouping))
+                        .map(|point| coordinate_text::value(point.northing_m))
                         .unwrap_or_default(),
                 );
                 update(
                     ID_COORD_EASTING,
                     output
-                        .map(|point| engine::format_number(point.easting_m, self.grouping))
+                        .map(|point| coordinate_text::value(point.easting_m))
                         .unwrap_or_default(),
                 );
-                let text = i18n::coordinates::text(self.lang);
-                let note = if let Some(template) = self.coordinates.selected_template() {
-                    let status = if self.coordinates.definition().trim() == template.definition {
-                        text.original
-                    } else {
-                        text.modified
-                    };
-                    format!("{}: {} · {status}", text.source, template.id.as_str())
-                } else if self.coordinates.definition().is_empty()
-                    && self.coordinates.templates().is_empty()
-                {
-                    text.no_templates.to_owned()
-                } else {
-                    text.custom_status.to_owned()
-                };
+                let note = coordinate_text::source(
+                    &self.coordinates,
+                    &self.coordinates.templates(),
+                    self.lang,
+                );
                 update(ID_COORD_SOURCE, note);
             }
             _ => {}
@@ -921,18 +871,7 @@ impl AppState {
                 .worksheet()
                 .and_then(|session| session.formatted_result(self.grouping))
                 .unwrap_or_default(),
-            Mode::Coordinates => self
-                .coordinates
-                .result()
-                .and_then(|result| result.as_ref().ok())
-                .map(|point| {
-                    format!(
-                        "X {}   Y {}",
-                        engine::format_number(point.northing_m, self.grouping),
-                        engine::format_number(point.easting_m, self.grouping)
-                    )
-                })
-                .unwrap_or_default(),
+            Mode::Coordinates => coordinate_text::copy(&self.coordinates, self.lang),
         }
     }
 
@@ -949,25 +888,7 @@ impl AppState {
         match self.mode {
             Mode::Standard => self.standard.expression(self.grouping),
             Mode::Scientific => self.scientific.expression(self.grouping),
-            Mode::Statistics => format!("{}: {}", self.text().count, self.statistics.count()),
-            Mode::UnitConversion => {
-                let category = self.unit.category();
-                let from = category.units.get(self.unit.from_index().get());
-                let to = category.units.get(self.unit.to_index().get());
-                match (from, to) {
-                    (Some(from), Some(to)) => format!(
-                        "{} → {}",
-                        i18n::unit(self.lang, from.name),
-                        i18n::unit(self.lang, to.name)
-                    ),
-                    _ => String::new(),
-                }
-            }
-            Mode::Coordinates => self
-                .coordinates
-                .selected_template()
-                .map(|template| i18n::coordinates::template_name(self.lang, template.name))
-                .unwrap_or_default(),
+            Mode::Programmer => self.programmer.state.expression(),
             _ => String::new(),
         }
     }
@@ -1059,22 +980,126 @@ impl AppState {
         }
     }
 
+    fn stats(&self) -> Option<&StatsState> {
+        match self.mode {
+            Mode::Statistics => Some(&self.statistics),
+            mode if classic::has_sidebar(mode) => Some(&self.sidebar),
+            _ => None,
+        }
+    }
+
     fn history_text(&self) -> String {
+        if let Some(stats) = self.stats() {
+            let from = stats.history.len().saturating_sub(metrics::HISTORY_VISIBLE);
+            let mut lines = stats.history[from..].to_vec();
+            if !stats.result_text.is_empty() {
+                lines.push(stats.result_text.clone());
+            }
+            return lines.join("\n");
+        }
         let items: &[String] = match self.mode {
             Mode::Standard => &self.standard.engine.history,
             Mode::Scientific => &self.scientific.engine.history,
             Mode::Programmer => &self.programmer.state.history,
-            Mode::Statistics => &self.statistics.history,
             _ => &[],
         };
-        items.join("\n")
+        items
+            .iter()
+            .rev()
+            .take(metrics::HISTORY_VISIBLE)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
-    fn refresh(&mut self, ui: &AppWindow) {
+    fn refresh(&self, ui: &AppWindow) {
         let t = self.text();
-        let fields = self.fields();
+        let p = palette::resolve(self.theme, self.system_dark);
+        // Keep only the outgoing extra columns for the collapse animation.
+        // The five numeric columns already belong to the active standard mode.
+        let previous = MODES[ui.get_mode_index() as usize];
+        if self.mode == Mode::Standard && previous != self.mode {
+            let columns = match previous {
+                Mode::Scientific => metrics::KEYPAD_COLS,
+                Mode::Programmer => metrics::KEYPAD_COLS_WIDE - metrics::KEYPAD_COLS,
+                _ => 0,
+            };
+            let keys = self.key_model.iter().filter(|key| key.col < columns as i32);
+            ui.set_outgoing_keys(ModelRc::new(VecModel::from_iter(keys)));
+            if columns != 0 {
+                ui.set_outgoing_fields(ModelRc::new(VecModel::from_iter(self.field_model.iter())));
+            }
+        }
+        let mut fields = self.fields();
+        ui.set_status_area(forms::arrange(self.mode, &mut fields));
+        for f in &mut fields {
+            if f.kind == 5 {
+                f.face = presentation::face(
+                    p,
+                    &f.label,
+                    KeyStyle::Normal,
+                    true,
+                    f.command == ID_CALCULATE,
+                );
+            }
+        }
         self.field_model.set_vec(fields);
-        let (primary, secondary) = key_models(self.mode, t, self.programmer.state.base);
+        self.refresh_keys(p);
+        ui.global::<Classic>().set_menu_cut(t.menu_cut.into());
+        ui.global::<Classic>().set_menu_copy(t.menu_copy.into());
+        ui.global::<Classic>().set_menu_paste(t.menu_paste.into());
+        ui.global::<Classic>()
+            .set_menu_select_all(t.menu_select_all.into());
+        ui.set_app_title(t.app_title.into());
+        ui.set_mode_index(mode_index(self.mode) as i32);
+        ui.set_form(classic::has_sidebar(self.mode));
+        ui.set_show_history(self.show_history);
+        ui.set_history_title(
+            if self.stats().is_some() {
+                t.running_history
+            } else {
+                t.menu_history
+            }
+            .into(),
+        );
+        ui.set_show_about(self.show_about);
+        ui.set_show_help(self.show_help);
+        ui.set_dialog_title(
+            if self.show_help {
+                t.help_title
+            } else {
+                t.about_title
+            }
+            .into(),
+        );
+        ui.set_dialog_text(
+            if self.show_help {
+                t.help_text
+            } else {
+                t.about_text
+            }
+            .into(),
+        );
+        let close = "OK";
+        ui.set_close_label(close.into());
+        ui.set_close_face(presentation::face(p, close, KeyStyle::Normal, true, false));
+        ui.global::<Palette>().set_color_scheme(match self.theme {
+            ThemeMode::System => slint::language::ColorScheme::Unknown,
+            ThemeMode::White => slint::language::ColorScheme::Light,
+            ThemeMode::Dark => slint::language::ColorScheme::Dark,
+        });
+        ui.global::<Classic>().set_p(presentation::skin(p));
+        self.refresh_derived(ui);
+    }
+
+    fn refresh_keys(&self, p: &palette::Palette) {
+        let (primary, secondary) = key_models(
+            self.mode,
+            self.text(),
+            self.programmer.state.base,
+            self.scientific.inv,
+            p,
+        );
         self.key_model.set_vec(primary);
         self.secondary_key_model.set_vec(secondary);
         self.bit_model.set_vec(if self.mode == Mode::Programmer {
@@ -1082,128 +1107,75 @@ impl AppState {
         } else {
             Vec::new()
         });
-
-        ui.set_mode_options(string_model(
-            MODES
-                .iter()
-                .copied()
-                .map(|mode| mode_title(mode, self.lang)),
-        ));
-        ui.set_mode_index(
-            MODES
-                .iter()
-                .position(|mode| *mode == self.mode)
-                .unwrap_or(0) as i32,
-        );
-        ui.set_language_options(string_model([t.lang_russian, t.lang_english]));
-        ui.set_language_index(if self.lang == Lang::En { 1 } else { 0 });
-        ui.set_theme_options(string_model([t.theme_system, t.theme_white, t.theme_dark]));
-        ui.set_theme_index(theme_index(self.theme));
-        ui.set_section_title(SharedString::from(mode_title(self.mode, self.lang)));
-        ui.set_expression(SharedString::from(self.expression()));
-        ui.set_display(SharedString::from(self.result_text()));
-        let (status, is_error) = self.status();
-        ui.set_status_text(SharedString::from(status));
-        ui.set_status_error(is_error);
-        ui.set_fields(ModelRc::from(self.field_model.clone()));
-        ui.set_keys(ModelRc::from(self.key_model.clone()));
-        ui.set_secondary_keys(ModelRc::from(self.secondary_key_model.clone()));
-        ui.set_bit_keys(ModelRc::from(self.bit_model.clone()));
-        ui.set_grouping(self.grouping);
-        ui.set_show_history(self.show_history);
-        ui.set_history_text(SharedString::from(self.history_text()));
-        ui.set_show_about(self.show_about);
-        ui.set_about_button_label(SharedString::from(t.menu_about));
-        ui.set_about_title(SharedString::from(t.about_title));
-        ui.set_about_app_text(SharedString::from(t.about_text));
-        ui.set_close_label(SharedString::from(if self.lang == Lang::Ru {
-            "Закрыть"
-        } else {
-            "Close"
-        }));
-        ui.set_grouping_label(SharedString::from(t.menu_grouping));
-        ui.set_history_label(SharedString::from(t.menu_history));
-
-        let dark = self.theme.is_dark(self.system_dark);
-        ui.global::<Palette>().set_color_scheme(match self.theme {
-            ThemeMode::System => slint::language::ColorScheme::Unknown,
-            ThemeMode::White => slint::language::ColorScheme::Light,
-            ThemeMode::Dark => slint::language::ColorScheme::Dark,
-        });
-        let colors = UiColors::for_theme(dark);
-        ui.set_window_background(colors.window);
-        ui.set_panel_background(colors.panel);
-        ui.set_panel_border(colors.border);
-        ui.set_foreground(colors.foreground);
-        ui.set_muted(colors.muted);
-        ui.set_accent(colors.accent);
-        ui.set_key_background(colors.key);
-        ui.set_operator_background(colors.operator);
-        ui.set_memory_background(colors.memory);
-        ui.set_equals_background(colors.equals);
-        ui.set_key_border(colors.key_border);
-        ui.set_disabled_background(colors.disabled);
-        ui.set_disabled_text(colors.disabled_text);
-        ui.set_bit_on(colors.bit_on);
-        ui.set_bit_off(colors.bit_off);
     }
 
-    /// Update result rows in place after edits so LineEdit/TextEdit models are
-    /// not rebuilt on every keystroke and retain their caret and selection.
+    fn refresh_after_action(&self, ui: &AppWindow) {
+        if matches!(self.mode, Mode::Scientific | Mode::Programmer) {
+            self.refresh_keys(palette::resolve(self.theme, self.system_dark));
+        }
+        self.refresh_derived(ui);
+    }
+
+    /// Keep caret and selection intact during edits, sidebar keypresses and calculations.
     fn refresh_derived(&self, ui: &AppWindow) {
         self.refresh_result_fields();
-        ui.set_display(SharedString::from(self.result_text()));
-        ui.set_expression(SharedString::from(self.expression()));
-        let (status, is_error) = self.status();
-        ui.set_status_text(SharedString::from(status));
-        ui.set_status_error(is_error);
-        ui.set_history_text(SharedString::from(self.history_text()));
+        ui.set_expression(self.expression().into());
+        let (status, error) = self.status();
+        let form = classic::has_sidebar(self.mode) || self.mode == Mode::Coordinates;
+        if let Some(stats) = self.stats() {
+            ui.set_display(i18n::runtime_error(self.lang, &stats.display()).into());
+            ui.set_display_error(stats.error.is_some());
+        } else {
+            ui.set_display(self.result_text().into());
+            ui.set_display_error(error);
+        }
+        ui.set_binary(self.mode == Mode::Programmer && self.programmer.state.base == 2);
+        ui.set_status_text(if form && self.mode != Mode::UnitConversion {
+            status.into()
+        } else {
+            SharedString::default()
+        });
+        let invalid = self.mode == Mode::UnitConversion
+            && self.unit.conversion_result() == ConversionResult::InvalidInput;
+        ui.set_unit_error(if invalid {
+            self.text().error_invalid_input.into()
+        } else {
+            SharedString::default()
+        });
+        ui.set_history_text(self.history_text().into());
+        ui.set_history_footer(if self.mode == Mode::Statistics {
+            format!("{} = {}", self.text().count, self.statistics.count()).into()
+        } else {
+            SharedString::default()
+        });
     }
+}
+
+#[cfg(windows)]
+fn system_dark(_ui: &AppWindow) -> bool {
+    crate::appearance::system_prefers_dark()
+}
+
+#[cfg(not(windows))]
+fn system_dark(ui: &AppWindow) -> bool {
+    ui.global::<Palette>().get_color_scheme() == slint::language::ColorScheme::Dark
 }
 
 pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
     let state = Rc::new(RefCell::new(AppState::new(&options)));
+    ui.global::<Classic>().set_s(presentation::sizes());
+    presentation::layout(&ui, options.mode, options.lang, 1.);
     {
         let mut state = state.borrow_mut();
-        state.system_dark =
-            ui.global::<Palette>().get_color_scheme() == slint::language::ColorScheme::Dark;
+        state.system_dark = system_dark(&ui);
+        ui.set_fields(ModelRc::from(state.field_model.clone()));
+        ui.set_keys(ModelRc::from(state.key_model.clone()));
+        ui.set_secondary_keys(ModelRc::from(state.secondary_key_model.clone()));
+        ui.set_bit_keys(ModelRc::from(state.bit_model.clone()));
         state.refresh(&ui);
     }
-
-    let weak = ui.as_weak();
-    let state_for_mode = state.clone();
-    ui.on_request_mode(move |index| {
-        if let Some(ui) = weak.upgrade() {
-            let mut state = state_for_mode.borrow_mut();
-            state.set_mode_index(index);
-            state.refresh(&ui);
-        }
-    });
-
-    let weak = ui.as_weak();
-    let state_for_lang = state.clone();
-    ui.on_request_language(move |index| {
-        if let Some(ui) = weak.upgrade() {
-            let mut state = state_for_lang.borrow_mut();
-            state.lang = if index == 1 { Lang::En } else { Lang::Ru };
-            state.refresh(&ui);
-        }
-    });
-
-    let weak = ui.as_weak();
-    let state_for_theme = state.clone();
-    ui.on_request_theme(move |index| {
-        if let Some(ui) = weak.upgrade() {
-            let mut state = state_for_theme.borrow_mut();
-            state.theme = match index {
-                1 => ThemeMode::White,
-                2 => ThemeMode::Dark,
-                _ => ThemeMode::System,
-            };
-            state.refresh(&ui);
-        }
-    });
+    menu::connect(&ui, &state);
 
     let weak = ui.as_weak();
     let state_for_text = state.clone();
@@ -1211,8 +1183,7 @@ pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = weak.upgrade() else {
             return;
         };
-        let state_rc = state_for_text.clone();
-        let mut state = state_rc.borrow_mut();
+        let mut state = state_for_text.borrow_mut();
         state.set_field_text(id, value.to_string());
         state.refresh_derived(&ui);
     });
@@ -1233,115 +1204,20 @@ pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(ui) = weak.upgrade() {
             let mut state = state_for_action.borrow_mut();
             state.invoke_command(command);
-            state.refresh(&ui);
-        }
-    });
-
-    let weak = ui.as_weak();
-    let state_for_about = state.clone();
-    ui.on_request_about(move |show| {
-        if let Some(ui) = weak.upgrade() {
-            let mut state = state_for_about.borrow_mut();
-            state.show_about = show;
-            state.refresh(&ui);
-        }
-    });
-
-    let weak = ui.as_weak();
-    let state_for_grouping = state.clone();
-    ui.on_request_grouping(move |checked| {
-        if let Some(ui) = weak.upgrade() {
-            let mut state = state_for_grouping.borrow_mut();
-            state.set_grouping(checked);
-            state.refresh(&ui);
-        }
-    });
-
-    let weak = ui.as_weak();
-    let state_for_history = state.clone();
-    ui.on_request_history(move |checked| {
-        if let Some(ui) = weak.upgrade() {
-            let mut state = state_for_history.borrow_mut();
-            state.set_history_visible(checked);
-            state.refresh(&ui);
-        }
-    });
-
-    let weak = ui.as_weak();
-    let state_for_keyboard = state.clone();
-    ui.on_request_keyboard(move |key, control| {
-        let Some(ui) = weak.upgrade() else {
-            return false;
-        };
-        let mut state = state_for_keyboard.borrow_mut();
-        if control {
-            if let Some(key) = key.as_bytes().first().copied() {
-                if let Some(mode) = mode_shortcut(key) {
-                    state.mode = mode;
-                    state.show_coordinate_help = false;
-                    state.refresh(&ui);
-                    return true;
-                }
+            if matches!(command, ID_COORD_INFO | ID_COORD_RESET) {
+                state.refresh(&ui);
+            } else {
+                state.refresh_after_action(&ui);
             }
-            return false;
-        }
-
-        if key.as_str() == "@f2" && state.mode == Mode::Coordinates {
-            state.show_coordinate_help = !state.show_coordinate_help;
-            state.refresh(&ui);
-            return true;
-        }
-        let key_input = match key.as_str() {
-            "@enter" => Some(KeyInput::Enter),
-            "@backspace" => Some(KeyInput::Backspace),
-            "@escape" => Some(KeyInput::Escape),
-            "@delete" => Some(KeyInput::Delete),
-            _ => None,
-        };
-        if key.as_str() == "@escape"
-            && state.mode == Mode::Coordinates
-            && state.show_coordinate_help
-        {
-            state.show_coordinate_help = false;
-            state.refresh(&ui);
-            return true;
-        }
-        if matches!(key.as_str(), "@enter")
-            && matches!(
-                state.mode,
-                Mode::DateCalculation | Mode::Worksheet(_) | Mode::Coordinates
-            )
-        {
-            state.calculate();
-            state.refresh(&ui);
-            return true;
-        }
-        let action = key_input
-            .and_then(|key| action_for_key(state.mode, key))
-            .or_else(|| {
-                let mut chars = key.chars();
-                let ch = chars.next()?;
-                chars
-                    .next()
-                    .is_none()
-                    .then(|| action_for_char(state.mode, ch))
-                    .flatten()
-            });
-        if let Some(action) = action {
-            state.apply_action(action);
-            state.refresh(&ui);
-            true
-        } else {
-            false
         }
     });
 
     let screenshot_result = Rc::new(RefCell::new(None));
     let screenshot_requested = options.screenshot.is_some();
-    if let Some(path) = options.screenshot {
+    let on_ready = options.screenshot.map(|path| {
         let weak = ui.as_weak();
         let capture = screenshot_result.clone();
-        slint::Timer::single_shot(Duration::from_millis(700), move || {
+        Box::new(move || {
             let result = weak
                 .upgrade()
                 .ok_or_else(|| "Slint window closed before screenshot".to_owned())
@@ -1358,6 +1234,26 @@ pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
                         .map_err(|error| error.to_string())
                 });
             *capture.borrow_mut() = Some(result);
+            let _ = slint::quit_event_loop();
+        }) as Box<dyn FnOnce()>
+    });
+    crate::viewport::install(
+        &ui,
+        move |ui, changed| {
+            if changed {
+                let mut state = state.borrow_mut();
+                if state.theme == ThemeMode::System {
+                    state.system_dark = system_dark(ui);
+                    state.refresh(ui);
+                }
+            }
+            let state = state.borrow();
+            (state.mode, state.lang, state.theme)
+        },
+        on_ready,
+    );
+    if screenshot_requested {
+        slint::Timer::single_shot(Duration::from_secs(10), || {
             let _ = slint::quit_event_loop();
         });
     }
@@ -1389,7 +1285,23 @@ fn field(
         options: string_model(options),
         selected: selected as i32,
         command,
+        ..Default::default()
     }
+}
+
+fn selection<T: PartialEq>(id: i32, label: &str, options: &[(T, &str)], current: T) -> FieldSpec {
+    field(
+        id,
+        label,
+        "",
+        1,
+        options.iter().map(|(_, label)| label.to_string()).collect(),
+        options
+            .iter()
+            .position(|(value, _)| *value == current)
+            .unwrap_or(0),
+        -1,
+    )
 }
 
 fn string_model<S: AsRef<str>>(items: impl IntoIterator<Item = S>) -> ModelRc<SharedString> {
@@ -1409,7 +1321,9 @@ fn primary_key_specs(mode: Mode, text: &Text) -> Vec<KeySpec> {
         Mode::Standard => actions::standard_keys(),
         Mode::Scientific => actions::scientific_keys(),
         Mode::Programmer => actions::programmer_keys(),
-        Mode::Statistics => actions::stats_keys(text.stats_add),
+        Mode::Statistics | Mode::UnitConversion | Mode::DateCalculation | Mode::Worksheet(_) => {
+            actions::stats_keys(text.stats_add)
+        }
         _ => Vec::new(),
     }
 }
@@ -1422,83 +1336,63 @@ fn secondary_key_specs(mode: Mode, _text: &Text) -> Vec<KeySpec> {
     }
 }
 
-fn key_models(mode: Mode, text: &Text, base: u8) -> (Vec<KeyCell>, Vec<KeyCell>) {
-    let cols = match mode {
-        Mode::Programmer => 8,
-        _ => 5,
+fn key_models(
+    mode: Mode,
+    text: &Text,
+    base: u8,
+    inverse: bool,
+    p: &palette::Palette,
+) -> (Vec<KeyCell>, Vec<KeyCell>) {
+    let (cols, rows) = match mode {
+        Mode::Programmer => (metrics::KEYPAD_COLS_WIDE, metrics::KEYPAD_ROWS),
+        Mode::Scientific => (metrics::KEYPAD_COLS, metrics::SCIENTIFIC_ROWS),
+        _ => (metrics::KEYPAD_COLS, metrics::KEYPAD_ROWS),
     };
-    let mut primary_specs = primary_key_specs(mode, text);
+    let mut primary = primary_key_specs(mode, text);
     if mode == Mode::Programmer {
-        for spec in &mut primary_specs {
-            if let Action::ProgDigit(ch) = spec.action {
-                spec.enabled = ch.to_digit(16).is_some_and(|digit| digit < base as u32);
-            }
+        for spec in &mut primary {
+            spec.enabled = classic::programmer_key_enabled(spec, base);
         }
     }
-    let secondary_specs = secondary_key_specs(mode, text);
+    let secondary = secondary_key_specs(mode, text);
     (
-        key_cells(&primary_specs, cols, ID_PRIMARY_KEY_BASE),
-        key_cells(&secondary_specs, 5, ID_SECONDARY_KEY_BASE),
+        key_cells(&primary, cols, rows, ID_PRIMARY_KEY_BASE, inverse, p),
+        key_cells(
+            &secondary,
+            metrics::KEYPAD_COLS,
+            metrics::KEYPAD_ROWS,
+            ID_SECONDARY_KEY_BASE,
+            false,
+            p,
+        ),
     )
 }
 
-fn key_cells(specs: &[KeySpec], columns: i32, command_base: i32) -> Vec<KeyCell> {
-    let columns = columns.max(1) as usize;
-    let mut occupied: Vec<bool> = Vec::new();
-    let mut cursor = 0usize;
-    let mut cells = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let span_x = spec.span_x.max(1).min(columns);
-        let span_y = spec.span_y.max(1);
-        let position = loop {
-            let col = cursor % columns;
-            if col + span_x > columns {
-                cursor += columns - col;
-                continue;
-            }
-            let row = cursor / columns;
-            let fits = (0..span_y).all(|dy| {
-                (0..span_x).all(|dx| {
-                    let index = (row + dy) * columns + col + dx;
-                    !occupied.get(index).copied().unwrap_or(false)
-                })
-            });
-            if fits {
-                break cursor;
-            }
-            cursor += 1;
-        };
-        let row = position / columns;
-        let col = position % columns;
-        for dy in 0..span_y {
-            for dx in 0..span_x {
-                let index = (row + dy) * columns + col + dx;
-                if index >= occupied.len() {
-                    occupied.resize(index + 1, false);
-                }
-                occupied[index] = true;
-            }
-        }
-        let style = match spec.style {
-            KeyStyle::Normal => 0,
-            KeyStyle::Operator => 1,
-            KeyStyle::Equals => 2,
-            KeyStyle::Memory => 3,
-            KeyStyle::Blank => 4,
-        };
-        cells.push(KeyCell {
-            label: SharedString::from(spec.label),
-            command: command_base + cells.len() as i32,
-            row: row as i32,
-            col: col as i32,
-            row_span: span_y as i32,
-            col_span: span_x as i32,
+fn key_cells(
+    specs: &[KeySpec],
+    columns: usize,
+    rows: usize,
+    base: i32,
+    inverse: bool,
+    p: &palette::Palette,
+) -> Vec<KeyCell> {
+    specs
+        .iter()
+        .zip(classic::key_placements(specs, columns, rows))
+        .enumerate()
+        .map(|(index, (spec, slot))| KeyCell {
+            label: spec.label.into(),
+            command: base + index as i32,
+            row: slot.row as i32,
+            col: slot.col as i32,
+            row_span: spec.span_y as i32,
+            col_span: spec.span_x as i32,
             enabled: spec.enabled,
-            style,
-        });
-        cursor = position + span_x;
-    }
-    cells
+            blank: spec.style == KeyStyle::Blank,
+            active: inverse && matches!(spec.action, Action::Inv),
+            face: presentation::face(p, spec.label, spec.style, spec.enabled, false),
+        })
+        .collect()
 }
 
 fn bit_cells(programmer: &ProgrammerSession) -> Vec<KeyCell> {
@@ -1518,81 +1412,15 @@ fn bit_cells(programmer: &ProgrammerSession) -> Vec<KeyCell> {
                 row_span: 1,
                 col_span: 1,
                 enabled,
-                style: i32::from(set),
+                active: set,
+                ..Default::default()
             }
         })
         .collect()
 }
 
-fn theme_index(theme: ThemeMode) -> i32 {
-    match theme {
-        ThemeMode::System => 0,
-        ThemeMode::White => 1,
-        ThemeMode::Dark => 2,
-    }
-}
-
 fn today() -> Date {
     crate::date::local_date()
-}
-
-struct UiColors {
-    window: slint::Color,
-    panel: slint::Color,
-    border: slint::Color,
-    foreground: slint::Color,
-    muted: slint::Color,
-    accent: slint::Color,
-    key: slint::Color,
-    operator: slint::Color,
-    memory: slint::Color,
-    equals: slint::Color,
-    key_border: slint::Color,
-    disabled: slint::Color,
-    disabled_text: slint::Color,
-    bit_on: slint::Color,
-    bit_off: slint::Color,
-}
-
-impl UiColors {
-    fn for_theme(dark: bool) -> Self {
-        let values = if dark {
-            [
-                0x1d2430, 0x252e3b, 0x3a4859, 0xf1f4f8, 0xa8b5c5, 0xe2a84b, 0x303b49, 0x34485a,
-                0x2b3948, 0x9a6a22, 0x4d5c6e, 0x273240, 0x778597, 0x4b8bc3, 0xa8b5c5,
-            ]
-        } else {
-            [
-                0xeaf1f8, 0xf8fbfe, 0xb8c8d8, 0x1e2832, 0x5a6978, 0xd99a36, 0xf7fafd, 0xe8f1f9,
-                0xedf3f8, 0xf5b84c, 0xbecddc, 0xe0e8f1, 0x919dab, 0x1c568c, 0x788c9e,
-            ]
-        };
-        Self {
-            window: color(values[0]),
-            panel: color(values[1]),
-            border: color(values[2]),
-            foreground: color(values[3]),
-            muted: color(values[4]),
-            accent: color(values[5]),
-            key: color(values[6]),
-            operator: color(values[7]),
-            memory: color(values[8]),
-            equals: color(values[9]),
-            key_border: color(values[10]),
-            disabled: color(values[11]),
-            disabled_text: color(values[12]),
-            bit_on: color(values[13]),
-            bit_off: color(values[14]),
-        }
-    }
-}
-
-fn color(rgb: u32) -> slint::Color {
-    slint::Color::from_rgb_u8(
-        ((rgb >> 16) & 0xff) as u8,
-        ((rgb >> 8) & 0xff) as u8,
-        (rgb & 0xff) as u8,
-    )
 }
 
 #[cfg(test)]
@@ -1620,6 +1448,119 @@ mod tests {
                 !state.fields().is_empty() || !primary_key_specs(mode, state.text()).is_empty();
             assert!(has_controls, "missing Slint controls for {mode:?}");
             assert!(!state.status().0.contains("not connected"));
+        }
+    }
+
+    #[test]
+    fn keypad_selectors_retain_the_selected_angle_base_and_word() {
+        let mut state = state();
+        for lang in [Lang::Ru, Lang::En] {
+            state.lang = lang;
+            state.mode = Mode::Scientific;
+            state.set_selection(ID_ANGLE, 1);
+            let fields = state.fields();
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields[0].label.as_str(), i18n::category(lang, "Angle"));
+            assert_eq!(fields[0].selected, 1);
+
+            state.mode = Mode::Programmer;
+            state.set_selection(ID_PROG_BASE, 0);
+            state.set_selection(ID_PROG_WORD, 3);
+            let fields = state.fields();
+            assert_eq!(fields.len(), 2);
+            assert_eq!((fields[0].id, fields[0].selected), (ID_PROG_BASE, 0));
+            assert_eq!((fields[1].id, fields[1].selected), (ID_PROG_WORD, 3));
+        }
+    }
+
+    #[test]
+    fn standard_key_faces_and_spans_follow_the_shared_contract() {
+        let state = state();
+        for skin in [&palette::LIGHT, &palette::WHITE, &palette::DARK] {
+            let (keys, right) = key_models(Mode::Standard, state.text(), 10, false, skin);
+            assert!(right.is_empty());
+            let find = |name: &str| keys.iter().find(|k| k.label == name).unwrap();
+            assert_eq!((find("0").row, find("0").col_span), (5, 2));
+            assert_eq!((find(".").row, find(".").col), (5, 2));
+            assert_eq!((find("=").col, find("=").row_span), (4, 2));
+            for (name, style) in [
+                ("MC", KeyStyle::Memory),
+                ("0", KeyStyle::Normal),
+                ("=", KeyStyle::Equals),
+            ] {
+                assert_eq!(
+                    find(name).face,
+                    presentation::face(skin, name, style, true, false)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn form_modes_share_a_sidebar_but_statistics_has_its_own_session() {
+        let mut state = state();
+        state.mode = Mode::UnitConversion;
+        let keys = primary_key_specs(state.mode, state.text());
+        let index = keys.iter().position(|k| k.label == "7").unwrap();
+        state.invoke_command(ID_PRIMARY_KEY_BASE + index as i32);
+        for mode in MODES.into_iter().filter(|&m| classic::has_sidebar(m)) {
+            state.set_mode_index(mode_index(mode) as i32);
+            assert_eq!(state.stats().unwrap().display(), "7");
+            assert_eq!(primary_key_specs(mode, state.text()).len(), keys.len());
+        }
+        state.mode = Mode::Statistics;
+        assert_eq!(state.stats().unwrap().display(), "0");
+        assert!(primary_key_specs(Mode::Coordinates, state.text()).is_empty());
+    }
+
+    #[test]
+    fn all_forms_fit_the_client_without_overlapping_siblings() {
+        let mut state = state();
+        for mode in MODES {
+            if !classic::has_sidebar(mode) && mode != Mode::Coordinates {
+                continue;
+            }
+            state.mode = mode;
+            for extra in [false, true] {
+                if extra {
+                    state.date.set_mode(DateMode::Shift);
+                    state.unit.select_category(CategoryId::DcsSignals).unwrap();
+                }
+                state.show_coordinate_help = extra;
+                let mut fields = state.fields();
+                let status = forms::arrange(mode, &mut fields);
+                let (w, h) = classic::mode_client_size(mode, 0);
+                let boxes = fields
+                    .iter()
+                    .filter(|f| !f.panel)
+                    .flat_map(|f| [&f.bounds, &f.caption])
+                    .chain([&status])
+                    .filter(|r| r.w > 0.)
+                    .collect::<Vec<_>>();
+                for (i, b) in boxes.iter().enumerate() {
+                    let x = if classic::has_sidebar(mode) {
+                        2. * metrics::MARGIN + metrics::SIDEBAR_W
+                    } else {
+                        metrics::MARGIN
+                    };
+                    assert!(b.left >= x && b.top >= metrics::MARGIN, "{mode:?} {b:?}");
+                    assert!(
+                        b.h > 0.
+                            && b.left + b.w <= w as f32 - metrics::MARGIN
+                            && b.top + b.h <= h as f32 - metrics::MARGIN,
+                        "{mode:?} {b:?}"
+                    );
+                    for other in &boxes[..i] {
+                        assert!(
+                            b.left + b.w <= other.left
+                                || other.left + other.w <= b.left
+                                || b.top + b.h <= other.top
+                                || other.top + other.h <= b.top,
+                            "{mode:?} {b:?} {other:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 

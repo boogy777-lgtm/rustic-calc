@@ -16,29 +16,7 @@ pub struct Fonts {
 }
 
 fn make_font(size: i32, weight: i32, dpi: u32) -> HFONT {
-    let height = -super::DpiScale::new(dpi).px(size as f32).max(1);
-    let family = metrics::FONT_FAMILY
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect::<Vec<u16>>();
-    unsafe {
-        CreateFontW(
-            height,
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32,
-            CLEARTYPE_QUALITY as u32,
-            (DEFAULT_PITCH | FF_DONTCARE) as u32,
-            family.as_ptr(),
-        )
-    }
+    super::classic::menu_metrics::make_font(size, weight, super::DpiScale::new(dpi).factor())
 }
 
 impl Fonts {

@@ -1,6 +1,8 @@
 //! Neutral reconstructed skins. No original artwork is embedded here.
 
-use super::color::{rgb, Color};
+use super::color::Color;
+
+use super::color::rgb;
 
 pub use rustic_calc_app::startup::ThemeMode;
 
@@ -30,6 +32,10 @@ pub struct Palette {
     pub eq_top: Color,
     pub eq_bottom: Color,
     pub eq_border: Color,
+    pub eq_hover: Color,
+    pub eq_hover_border: Color,
+    pub eq_pressed: Color,
+    pub eq_pressed_border: Color,
     pub border: Color,
     pub text: Color,
     pub muted: Color,
@@ -59,9 +65,13 @@ pub const LIGHT: Palette = Palette {
     selection_text: rgb(30, 40, 50),
     op_top: rgb(246, 250, 254),
     op_bottom: rgb(232, 241, 249),
-    eq_top: rgb(255, 226, 168),
-    eq_bottom: rgb(245, 184, 76),
-    eq_border: rgb(214, 154, 54),
+    eq_top: rgb(246, 250, 254),
+    eq_bottom: rgb(232, 241, 249),
+    eq_border: rgb(190, 205, 220),
+    eq_hover: rgb(255, 229, 185),
+    eq_hover_border: rgb(225, 160, 70),
+    eq_pressed: rgb(255, 146, 41),
+    eq_pressed_border: rgb(169, 79, 10),
     border: rgb(190, 205, 220),
     text: rgb(30, 40, 50),
     muted: rgb(90, 105, 120),
@@ -91,9 +101,13 @@ pub const WHITE: Palette = Palette {
     selection_text: rgb(30, 40, 50),
     op_top: rgb(252, 253, 255),
     op_bottom: rgb(238, 242, 247),
-    eq_top: rgb(255, 226, 168),
-    eq_bottom: rgb(245, 184, 76),
-    eq_border: rgb(214, 154, 54),
+    eq_top: rgb(252, 253, 255),
+    eq_bottom: rgb(238, 242, 247),
+    eq_border: rgb(194, 204, 216),
+    eq_hover: rgb(255, 229, 185),
+    eq_hover_border: rgb(225, 160, 70),
+    eq_pressed: rgb(255, 146, 41),
+    eq_pressed_border: rgb(169, 79, 10),
     border: rgb(194, 204, 216),
     text: rgb(30, 40, 50),
     muted: rgb(90, 105, 120),
@@ -123,9 +137,13 @@ pub const DARK: Palette = Palette {
     selection_text: rgb(238, 243, 250),
     op_top: rgb(62, 74, 92),
     op_bottom: rgb(48, 58, 73),
-    eq_top: rgb(122, 90, 30),
-    eq_bottom: rgb(144, 96, 16),
-    eq_border: rgb(112, 74, 10),
+    eq_top: rgb(62, 74, 92),
+    eq_bottom: rgb(48, 58, 73),
+    eq_border: rgb(70, 83, 106),
+    eq_hover: rgb(104, 76, 46),
+    eq_hover_border: rgb(191, 131, 56),
+    eq_pressed: rgb(168, 68, 0),
+    eq_pressed_border: rgb(94, 40, 4),
     border: rgb(70, 83, 106),
     text: rgb(232, 237, 245),
     muted: rgb(154, 167, 186),

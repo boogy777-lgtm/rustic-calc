@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Matched the scientific and programmer window widths. The two programmer
+  selectors now share a column as wide as two keys. Changing window width
+  slides the numeric keypad with the right edge when Windows animations are on.
+- The equals key gains a light orange tint on hover. Pressing it deepens the
+  color, darkens the outline and moves the label down one logical pixel.
+- Added a fourth Windows edition with Anomaly Rune, shared calculator
+  sessions, native Rune text editors, headless screenshots and an installer.
+- Rune switches modes without animating controls through the previous layout.
+  Forms of equal size keep the current window dimensions.
+- Added an offline comparison of all four interfaces and a new HTML report
+  for each successful four-edition build.
+- Reduced high-DPI growth in all editions and compacted the standard layouts
+  in GPUI and Slint. At 150%, content scales to approximately 114.5%.
+- All four installers offer per-user `calc` and `калькулятор` commands in CMD.
+  The selected edition owns both aliases, including upgrades from `calc` alone.
+
 ## 0.5.0
 
 - Three separate Windows x64 editions: Win32, Slint and GPUI, each with a

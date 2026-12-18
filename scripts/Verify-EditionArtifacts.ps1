@@ -7,7 +7,8 @@ $Directory = [IO.Path]::GetFullPath($Directory)
 $editions = @(
     @{ Base = 'RusticCalc'; Manifest = 'SHA256SUMS.txt'; Notice = 'THIRD-PARTY-NOTICES-Win32.txt' },
     @{ Base = 'RusticCalc-Slint'; Manifest = 'SHA256SUMS-Slint.txt'; Notice = 'THIRD-PARTY-NOTICES-Slint.txt' },
-    @{ Base = 'RusticCalc-GPUI'; Manifest = 'SHA256SUMS-GPUI.txt'; Notice = 'THIRD-PARTY-NOTICES-GPUI.txt' }
+    @{ Base = 'RusticCalc-GPUI'; Manifest = 'SHA256SUMS-GPUI.txt'; Notice = 'THIRD-PARTY-NOTICES-GPUI.txt' },
+    @{ Base = 'RusticCalc-Rune'; Manifest = 'SHA256SUMS-Rune.txt'; Notice = 'THIRD-PARTY-NOTICES-Rune.txt' }
 )
 
 $lines = foreach ($edition in $editions) {
@@ -43,4 +44,4 @@ if (Test-Path -LiteralPath $combined) {
         $stream.Dispose()
     }
 }
-Write-Host "PASS: all six executables and three notice bundles match. Manifest: $combined"
+Write-Host "PASS: all executables and notice bundles match for $($editions.Count) editions. Manifest: $combined"

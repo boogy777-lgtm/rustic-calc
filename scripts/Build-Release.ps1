@@ -2,7 +2,7 @@
 param(
     [string] $OutputDirectory,
     [string] $CompilerPath,
-    [ValidateSet('Win32', 'Slint', 'GPUI')]
+    [ValidateSet('Win32', 'Slint', 'GPUI', 'Rune')]
     [string] $Edition = 'Win32',
     [string] $BinaryPath,
     [switch] $Overwrite
@@ -76,6 +76,7 @@ $expectedDescription = switch ($Edition) {
     'Win32' { 'Rustic Calc' }
     'Slint' { 'Rustic Calc (Slint)' }
     'GPUI' { 'Rustic Calc (GPUI)' }
+    'Rune' { 'Rustic Calc (Rune)' }
 }
 $product = (Get-Item -LiteralPath $BinaryPath).VersionInfo
 if ($product.ProductName -ne 'Rustic Calc' -or
@@ -116,6 +117,13 @@ $editionFiles = @{
         Checksums = 'SHA256SUMS-GPUI.txt'
         Notes = 'RELEASE_NOTES-GPUI.md'
         Notices = 'THIRD-PARTY-NOTICES-GPUI.txt'
+    }
+    Rune = @{
+        Portable = 'RusticCalc-Rune.exe'
+        Installer = 'RusticCalc-Rune-Setup.exe'
+        Checksums = 'SHA256SUMS-Rune.txt'
+        Notes = 'RELEASE_NOTES-Rune.md'
+        Notices = 'THIRD-PARTY-NOTICES-Rune.txt'
     }
 }
 $files = $editionFiles[$Edition]
@@ -175,7 +183,11 @@ try {
     if ($Edition -eq 'Win32') {
         $notes = "Rustic Calc $version for Windows 10/11 x64.`n`nPortable: $($files.Portable). Installer: $($files.Installer) (per-user, no administrator required).`n`nThe portable executable uses the static MSVC CRT configuration. See $($files.Notices) for the locked Windows dependency license and notice inventory. The application is MIT licensed; the bundled MSK catalogue retains Apache-2.0.`n`nBinaries are unsigned; verify $($files.Checksums) and the download origin. These notes make no claim that any test matrix has passed.`n"
     } else {
-        $graphics = if ($Edition -eq 'Slint') { 'Slint supports OpenGL through FemtoVG and software rendering when OpenGL is unavailable. Set SLINT_BACKEND=winit-software to select software explicitly. Slint attribution is available in About.' } else { 'GPUI requires a compatible Direct3D 11 device and driver; CLI capture also requires a working Windows compositor.' }
+        $graphics = switch ($Edition) {
+            'Slint' { 'Slint supports OpenGL through FemtoVG and software rendering when OpenGL is unavailable. Set SLINT_BACKEND=winit-software to select software explicitly. Slint attribution is available in About.' }
+            'GPUI' { 'GPUI requires a compatible Direct3D 11 device and driver. CLI capture also requires a working Windows compositor.' }
+            'Rune' { 'This edition uses the native Rune renderer from Anomaly. It includes the Rune CPU rasterizer for systems without GPU acceleration.' }
+        }
         $notes = "Rustic Calc ($Edition) $version for Windows 10/11 x64.`n`nPortable: $($files.Portable). Installer: $($files.Installer) (per-user, no administrator required).`n`n$graphics`n`nSee $($files.Notices) for the locked Windows dependency license and notice inventory. The application is MIT licensed; the bundled MSK catalogue retains Apache-2.0.`n`nBinaries are unsigned; verify $($files.Checksums) and the download origin. These notes make no claim that any test matrix has passed.`n"
     }
     [IO.File]::WriteAllText(

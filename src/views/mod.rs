@@ -18,7 +18,7 @@ use crate::engine::{Mode, StatsState};
 use crate::i18n::{Lang, Text};
 use crate::platform;
 use crate::ui::palette::ThemeMode;
-use crate::ui::{metrics, Rect, Ui};
+use crate::ui::{classic, metrics, Rect, Ui};
 use rustic_calc_app::keypad::{apply_statistics, KeyInput};
 use rustic_calc_app::startup::{mode_index as index, MODES};
 
@@ -45,6 +45,8 @@ pub struct Shared {
     pub show_history: bool,
     pub sidebar: StatsState,
     pub client: Rect,
+    /// During a mode change, client is the final layout and this is the visible width.
+    pub slide_width: Option<i32>,
     pub lang: Lang,
     pub theme: ThemeMode,
     pub dark: bool,
@@ -58,10 +60,11 @@ impl Shared {
             scale: 1.0,
             hfont: std::ptr::null_mut(),
             memory: 0.0,
-            grouping: true,
-            show_history: false,
+            grouping: classic::DEFAULT_GROUPING,
+            show_history: classic::DEFAULT_HISTORY,
             sidebar: StatsState::new(),
             client: Rect::new(0, 0, 0, 0),
+            slide_width: None,
             lang: Lang::default(),
             theme: ThemeMode::System,
             dark: false,
@@ -82,6 +85,56 @@ impl Shared {
 
     pub fn s(&self, logical: f32) -> i32 {
         crate::ui::dpi::dp_to_px(logical, self.scale)
+    }
+
+    fn calculator_display(&self) -> Rect {
+        let margin = self.s(metrics::MARGIN);
+        Rect::new(
+            self.client.x + margin,
+            self.client.y + margin,
+            self.slide_width.unwrap_or(self.client.w) - 2 * margin,
+            self.s(metrics::DISPLAY_H),
+        )
+    }
+
+    /// The numeric columns follow the right edge as one block. Slide the
+    /// entire destination layout so new keys emerge from the left uncluttered.
+    fn keypad_client(&self) -> Rect {
+        let mut frame = self.client;
+        if let Some(width) = self.slide_width {
+            let compact = classic::client_size(Mode::Standard, self.scale).0;
+            let inset = |px| {
+                self.s(classic::slide::keypad_right_inset(
+                    px as f32 / self.scale,
+                    compact,
+                ))
+            };
+            frame.x += width - frame.w + inset(frame.w) - inset(width);
+        }
+        frame
+    }
+
+    /// The five numeric columns occupy the same position in both wide modes,
+    /// including when the user has made the window wider than its minimum.
+    fn numeric_keys(&self, mode: Mode) -> Rect {
+        let client = self.keypad_client();
+        let column = self.s(metrics::KEYPAD_W);
+        let extra = if mode == Mode::Standard {
+            0
+        } else {
+            column + self.s(metrics::COLUMN_GAP)
+        };
+        let bits = if mode == Mode::Programmer {
+            self.s(metrics::PROGRAMMER_BITS_H) + self.s(metrics::GAP)
+        } else {
+            0
+        };
+        Rect::new(
+            client.x + (client.w - column - extra) / 2 + extra,
+            self.calculator_display().bottom() + self.s(metrics::GAP) + bits,
+            column,
+            self.s(metrics::KEYPAD_H),
+        )
     }
 
     pub fn edit(&self, id: u16, rect: Rect, text: &str) -> HWND {
@@ -133,6 +186,8 @@ pub trait View {
     fn on_exit(&mut self, _shared: &mut Shared) {}
     fn on_resize(&mut self, _shared: &mut Shared) {}
     fn paint(&mut self, ui: &mut Ui, shared: &mut Shared);
+    /// During collapse, redraw only the retiring columns left of the numeric keys.
+    fn paint_extras(&self, _ui: &mut Ui, _shared: &Shared, _numeric: Rect) {}
     fn action(&mut self, action: Action, shared: &mut Shared);
     fn command(&mut self, _id: u16, _code: u16, _shared: &mut Shared) -> bool {
         false
@@ -147,6 +202,9 @@ pub trait View {
     }
     fn char(&mut self, _ch: char, _shared: &mut Shared) -> bool {
         false
+    }
+    fn history(&self) -> &[String] {
+        &[]
     }
     fn display(&self, _shared: &Shared) -> String {
         String::new()
@@ -202,6 +260,12 @@ impl ViewManager {
         }
     }
 
+    pub fn paint_extras(&self, mode: Mode, ui: &mut Ui, shared: &Shared) {
+        if let Some(view) = self.slots[index(mode)].as_ref() {
+            view.paint_extras(ui, shared, shared.numeric_keys(Mode::Standard));
+        }
+    }
+
     pub fn active_mut(&mut self) -> Option<&mut Box<dyn View>> {
         self.active
             .map(index)
@@ -225,40 +289,6 @@ impl ViewManager {
         });
         self.active = None;
     }
-}
-
-pub fn mode_client_size(mode: Mode, menu_height: i32) -> (i32, i32) {
-    let (width, height) = match mode {
-        Mode::Standard => (
-            metrics::MARGIN * 2.0 + metrics::KEYPAD_W,
-            metrics::COMPACT_CONTENT_H,
-        ),
-        Mode::Scientific => (
-            metrics::MARGIN * 2.0 + metrics::KEYPAD_W * 2.0 + metrics::COLUMN_GAP,
-            metrics::COMPACT_CONTENT_H,
-        ),
-        Mode::Programmer => (
-            metrics::MARGIN * 2.0
-                + metrics::PROGRAMMER_BASE_W
-                + metrics::COLUMN_GAP
-                + metrics::KEYPAD_WIDE_W,
-            metrics::PROGRAMMER_CONTENT_H,
-        ),
-        Mode::Statistics => (
-            metrics::MARGIN * 2.0 + metrics::SIDEBAR_W,
-            metrics::FORM_CONTENT_H,
-        ),
-        Mode::Coordinates => (metrics::COORDINATE_CONTENT_W, metrics::COORDINATE_CONTENT_H),
-        Mode::UnitConversion | Mode::DateCalculation | Mode::Worksheet(_) => (
-            metrics::MARGIN * 3.0
-                + metrics::SIDEBAR_W
-                + metrics::KEYPAD_W * 2.0
-                + metrics::COLUMN_GAP,
-            metrics::FORM_CONTENT_H,
-        ),
-    };
-    // Reserve content independently from the font-measured menu bar.
-    (width as i32, height as i32 + menu_height)
 }
 
 #[cfg(test)]
@@ -285,7 +315,7 @@ mod registration_tests {
         for (slot, mode) in modes.into_iter().enumerate() {
             assert_eq!(index(mode), slot);
             assert_eq!(create(mode).mode(), mode);
-            let (width, height) = mode_client_size(mode, 30);
+            let (width, height) = classic::mode_client_size(mode, 30);
             assert!(width > 0 && height > 30);
         }
     }

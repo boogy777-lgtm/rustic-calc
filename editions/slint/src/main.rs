@@ -1,8 +1,20 @@
 #![windows_subsystem = "windows"]
 
+#[cfg(windows)]
+#[path = "../../../src/platform/appearance.rs"]
+mod appearance;
+
+#[allow(dead_code)]
+#[path = "../../../src/ui/classic.rs"]
+mod classic;
+
+#[path = "../../../src/ui/content_scale.rs"]
+mod content_scale;
 mod date;
 mod png;
+mod presentation;
 mod slint_app;
+mod viewport;
 
 slint::include_modules!();
 

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       build_editions:
-        description: Build and test all three Windows editions without publishing
+        description: Build and test all four Windows editions without publishing
         type: boolean
         default: false
 
@@ -34,6 +34,8 @@ jobs:
           cargo fmt --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_project.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/test_ui_comparison.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:BUILD_REF.StartsWith('refs/tags/')) {
             python tools/check_project.py --tag $env:BUILD_TAG
@@ -89,7 +91,7 @@ jobs:
           retention-days: 14
 
   editions:
-    name: Windows x64 / Three editions
+    name: Windows x64 / Four editions
     if: github.event_name != 'workflow_dispatch' || inputs.build_editions
     runs-on: windows-2025
     env:
@@ -116,7 +118,7 @@ jobs:
       - name: Side-by-side install and uninstall
         shell: powershell
         run: ./scripts/Test-Installer.ps1 -EditionsDirectory dist/editions -VerifyLaunch
-      - name: Verify all six release executables
+      - name: Verify all eight release executables and four notice bundles
         shell: powershell
         run: ./scripts/Verify-EditionArtifacts.ps1 -Directory dist/editions
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -129,6 +131,14 @@ jobs:
             dist/editions/THIRD-PARTY-NOTICES-Win32.txt
             dist/editions/THIRD-PARTY-NOTICES-Slint.txt
             dist/editions/THIRD-PARTY-NOTICES-GPUI.txt
+            dist/editions/THIRD-PARTY-NOTICES-Rune.txt
+          if-no-files-found: error
+
+      - name: Offline GUI comparison
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: RusticCalc-Compare
+          path: dist/editions/ui/RusticCalc-Compare.html
           if-no-files-found: error
 
       - name: Edition UI evidence
@@ -154,7 +164,7 @@ jobs:
         with:
           name: windows-x64-editions
           path: dist
-      - name: Publish the three portables and installers
+      - name: Publish the four portables and installers
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -168,12 +178,14 @@ jobs:
             echo 'A release already exists. Refusing to overwrite immutable assets.' >&2
             exit 1
           fi
-          cat RELEASE_NOTES.md RELEASE_NOTES-Slint.md RELEASE_NOTES-GPUI.md > release-notes.md
+          cat RELEASE_NOTES.md RELEASE_NOTES-Slint.md RELEASE_NOTES-GPUI.md RELEASE_NOTES-Rune.md > release-notes.md
           gh release create "$RELEASE_TAG" \
             RusticCalc.exe RusticCalc-Setup.exe \
             RusticCalc-Slint.exe RusticCalc-Slint-Setup.exe \
             RusticCalc-GPUI.exe RusticCalc-GPUI-Setup.exe \
+            RusticCalc-Rune.exe RusticCalc-Rune-Setup.exe \
             SHA256SUMS-Editions.txt \
             THIRD-PARTY-NOTICES-Win32.txt THIRD-PARTY-NOTICES-Slint.txt THIRD-PARTY-NOTICES-GPUI.txt \
+            THIRD-PARTY-NOTICES-Rune.txt \
             --verify-tag --title "Rustic Calc $RELEASE_TAG" \
             --notes-file release-notes.md --latest

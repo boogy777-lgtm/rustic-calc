@@ -13,12 +13,6 @@ use super::{Shared, View};
 const ID_TARGET: u16 = 399;
 const ID_FIELD: u16 = 400;
 
-const ROW_GAP: f32 = 8.0;
-const LABEL_W: f32 = 240.0;
-const FIELD_OFFSET: f32 = 260.0;
-const RESULT_OFFSET: f32 = 144.0;
-const ERROR_H: f32 = 22.0;
-
 struct Layout {
     title: Rect,
     target: Rect,
@@ -52,7 +46,7 @@ fn layout(shared: &Shared, count: usize, target_index: usize) -> Layout {
                 return Rect::new(content.x, 0, content.w, s(metrics::FIELD_H));
             }
             let row = stack.take(s(metrics::FIELD_H));
-            stack.advance(s(ROW_GAP));
+            stack.advance(s(metrics::SHEET_ROW_GAP));
             row
         })
         .collect();
@@ -60,25 +54,25 @@ fn layout(shared: &Shared, count: usize, target_index: usize) -> Layout {
     let calc_h = s(metrics::FORM_ACTION_H);
     let label_row = stack.take(s(metrics::FIELD_LABEL_H));
     let result_label = Rect::new(
-        content.x + s(RESULT_OFFSET),
+        content.x + s(metrics::SHEET_RESULT_OFFSET),
         label_row.y,
-        content.w - s(RESULT_OFFSET),
+        content.w - s(metrics::SHEET_RESULT_OFFSET),
         label_row.h,
     );
     stack.advance(s(metrics::GAP_HAIRLINE));
     let buttons_y = stack.take(0).y;
     let calculate = Rect::new(content.x, buttons_y, s(metrics::FORM_ACTION_W), calc_h);
     let result = Rect::new(
-        content.x + s(RESULT_OFFSET),
+        content.x + s(metrics::SHEET_RESULT_OFFSET),
         buttons_y,
-        content.w - s(RESULT_OFFSET),
+        content.w - s(metrics::SHEET_RESULT_OFFSET),
         s(metrics::RESULT_H),
     );
     let error = Rect::new(
         content.x,
         buttons_y + calc_h + s(6.0),
         content.w,
-        s(ERROR_H),
+        s(metrics::SHEET_ERROR_H),
     );
     Layout {
         title,
@@ -143,9 +137,9 @@ impl WorksheetView {
             .map(|(i, field)| {
                 let r = l.rows[i];
                 let rect = Rect::new(
-                    r.x + shared.s(FIELD_OFFSET),
+                    r.x + shared.s(metrics::SHEET_FIELD_OFFSET),
                     r.y,
-                    r.w - shared.s(FIELD_OFFSET),
+                    r.w - shared.s(metrics::SHEET_FIELD_OFFSET),
                     r.h,
                 );
                 shared.edit(
@@ -180,12 +174,12 @@ impl WorksheetView {
         }
         for (edit, row) in self.edits.iter().zip(l.rows.iter()) {
             if !edit.is_null() {
-                let field_x = row.x + shared.s(FIELD_OFFSET);
+                let field_x = row.x + shared.s(metrics::SHEET_FIELD_OFFSET);
                 platform::move_control(
                     *edit,
                     field_x,
                     row.y,
-                    row.w - shared.s(FIELD_OFFSET),
+                    row.w - shared.s(metrics::SHEET_FIELD_OFFSET),
                     row.h,
                 );
             }
@@ -250,7 +244,7 @@ impl View for WorksheetView {
         let l = layout(shared, self.session.fields().len(), target);
         let t = shared.text();
         ui.heading(l.title, t.worksheet_title);
-        let label_w = ui.s(LABEL_W);
+        let label_w = ui.s(metrics::SHEET_LABEL_W);
         for (i, row) in l.rows.iter().enumerate() {
             if i == target {
                 continue;
@@ -347,7 +341,7 @@ mod layout_tests {
                         .collect();
                     assert!(rows
                         .windows(2)
-                        .all(|w| w[1].y - w[0].bottom() == shared.s(ROW_GAP)));
+                        .all(|w| w[1].y - w[0].bottom() == shared.s(metrics::SHEET_ROW_GAP)));
                     assert!(l.result_label.y >= rows.last().unwrap().bottom());
                     assert_eq!(l.result_label.x, l.result.x);
                     assert!(l.result_label.bottom() <= l.result.y);

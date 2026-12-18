@@ -1,8 +1,14 @@
+mod appearance;
 mod controls;
 mod menu;
 mod text;
-pub use controls::{install_combo_paint, install_edit_paint, set_control_palette};
+mod titlebar;
+pub use appearance::system_prefers_dark;
+pub use controls::{
+    install_combo_paint, install_edit_paint, set_control_palette, track_mouse_leave,
+};
 pub(crate) use text::with_utf16;
+pub use titlebar::set_dark_titlebar;
 pub mod png;
 pub use menu::{close_all as close_menus, install_class as install_menu_class};
 pub use menu::{root_is_open, show_menu, take_dismiss_click, MenuItem, MenuStyle};
@@ -14,17 +20,15 @@ use rustic_calc_app::startup::MODE_SHORTCUTS;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::*;
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Controls::{
     GetComboBoxInfo, SetWindowTheme, COMBOBOXINFO, DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETREADONLY,
-    MEASUREITEMSTRUCT, ODT_COMBOBOX,
+    MEASUREITEMSTRUCT, ODT_COMBOBOX, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -59,6 +63,7 @@ pub trait WindowHandler {
     fn on_paint(&mut self, hdc: HDC);
     fn on_resize(&mut self, width: i32, height: i32);
     fn on_mouse_move(&mut self, x: i32, y: i32);
+    fn on_mouse_leave(&mut self);
     fn on_lbutton_down(&mut self, x: i32, y: i32);
     fn on_lbutton_up(&mut self, x: i32, y: i32);
     fn on_key(&mut self, vk: u16, ctrl: bool) -> bool;
@@ -165,39 +170,6 @@ pub fn delete_brush(brush: HBRUSH) {
         unsafe {
             DeleteObject(brush as HGDIOBJ);
         }
-    }
-}
-
-/// Windows "app mode" light/dark preference.
-pub fn system_prefers_dark() -> bool {
-    let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let value = wide("AppsUseLightTheme");
-    let mut data: u32 = 1;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            value.as_ptr(),
-            RRF_RT_REG_DWORD,
-            std::ptr::null_mut(),
-            &mut data as *mut u32 as *mut c_void,
-            &mut size,
-        )
-    };
-    status == 0 && data == 0
-}
-
-/// Applies the immersive dark title bar when available.
-pub fn set_dark_titlebar(hwnd: HWND, dark: bool) {
-    let value: BOOL = if dark { 1 } else { 0 };
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            &value as *const BOOL as *const c_void,
-            std::mem::size_of::<BOOL>() as u32,
-        );
     }
 }
 
@@ -407,11 +379,7 @@ pub fn set_window_title(hwnd: HWND, title: &str) {
 }
 
 pub fn menu_bar_height(dpi: u32, line_height: i32) -> i32 {
-    use crate::ui::metrics;
-    line_height
-        + scale(metrics::MENU_TEXT_PAD_Y as i32, dpi) * 2
-        + scale(metrics::MENU_FOOT_GAP as i32, dpi) * 2
-        + 1
+    crate::ui::classic::bar_height_px(line_height, crate::ui::DpiScale::new(dpi).factor())
 }
 
 pub fn clipboard_has_text() -> bool {
@@ -419,24 +387,104 @@ pub fn clipboard_has_text() -> bool {
     unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT_VALUE) != 0 }
 }
 
-pub fn set_client_size(hwnd: HWND, width: i32, height: i32, dpi: u32) {
+pub fn can_slide_width(hwnd: HWND) -> bool {
+    // SAFETY: read-only queries on our top-level window.
+    unsafe { IsWindowVisible(hwnd) != 0 && IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 }
+}
+
+std::thread_local! {
+    // SetWindowPos sends sizing messages synchronously. The caller owns the
+    // layout during this call, including intermediate widths below the final
+    // tracking minimum. Never re-enter the borrowed App for those messages.
+    static SIZING_CLIENT: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// Resize the frame without moving its left edge. The caller updates layout.
+pub fn set_client_size_px(hwnd: HWND, width: i32, height: i32, dpi: u32) {
+    // SAFETY: the frame is writable for this call and hwnd belongs to this UI thread.
     unsafe {
         let mut frame = RECT {
             left: 0,
             top: 0,
-            right: scale(width, dpi),
-            bottom: scale(height, dpi),
+            right: width,
+            bottom: height,
         };
         AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
-        SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            0,
-            0,
-            frame.right - frame.left,
-            frame.bottom - frame.top,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        SIZING_CLIENT.with(|sizing| {
+            let previous = sizing.replace(hwnd);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                frame.right - frame.left,
+                frame.bottom - frame.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            sizing.set(previous);
+        });
+    }
+}
+
+/// Negotiate per-monitor moves before Windows supplies WM_DPICHANGED's RECT.
+/// Only the client uses the compact scale. The frame uses actual monitor DPI.
+fn pending_window_size(pending: SIZE, old_dpi: u32, new_dpi: u32) -> Option<SIZE> {
+    use crate::ui::DpiScale;
+
+    fn frame_size(dpi: u32) -> Option<SIZE> {
+        let mut frame = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: this is a local, writable RECT with the main window's style.
+        let ok = unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
+        (ok != 0).then_some(SIZE {
+            cx: frame.right - frame.left,
+            cy: frame.bottom - frame.top,
+        })
+    }
+
+    let old = DpiScale::new(old_dpi);
+    let new = DpiScale::new(new_dpi);
+    let from = frame_size(old.dpi())?;
+    let to = frame_size(new.dpi())?;
+    if pending.cx <= from.cx || pending.cy <= from.cy {
+        return None;
+    }
+    // Preserve user resizing. Recover whole design units before scaling so
+    // repeated moves between high-DPI monitors cannot accumulate pixel drift.
+    let resize = |client_px: i32| new.px((client_px as f32 / old.factor()).round());
+    Some(SIZE {
+        cx: resize(pending.cx - from.cx) + to.cx,
+        cy: resize(pending.cy - from.cy) + to.cy,
+    })
+}
+
+#[test]
+fn dpi_negotiation_preserves_client_size_and_native_chrome() {
+    fn window_size(dpi: u32) -> SIZE {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: scale(417, dpi),
+            bottom: scale(531, dpi),
+        };
+        let ok = unsafe { AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
+        assert_ne!(ok, 0);
+        SIZE {
+            cx: rect.right - rect.left,
+            cy: rect.bottom - rect.top,
+        }
+    }
+    let mut previous = 96;
+    let mut size = window_size(previous);
+    for dpi in [144, 192, 96, 120, 168, 240, 288, 384, 96] {
+        size = pending_window_size(size, previous, dpi).unwrap();
+        let expected = window_size(dpi);
+        assert_eq!((size.cx, size.cy), (expected.cx, expected.cy));
+        previous = dpi;
     }
 }
 
@@ -870,10 +918,32 @@ pub fn capture_window_png(hwnd: HWND, path: &str) -> Result<(), String> {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return 1;
+    }
+    if matches!(msg, WM_GETMINMAXINFO | WM_SIZE)
+        && SIZING_CLIENT.with(|sizing| sizing.get() == hwnd)
+    {
+        return 0;
+    }
     if msg == WM_COMMAND
         && matches!(((wparam >> 16) & 0xffff) as u32, EN_CHANGE | EN_UPDATE)
         && SETTING_CONTROL_TEXT.with(std::cell::Cell::get)
     {
+        return 0;
+    }
+    if msg == WM_GETDPISCALEDSIZE {
+        if lparam == 0 || unsafe { IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 } {
+            return 0;
+        }
+        // SAFETY: Per-monitor v2 supplies a writable pending outer SIZE for
+        // this call. No App borrow is needed to negotiate its replacement.
+        let pending = unsafe { &mut *(lparam as *mut SIZE) };
+        let old_dpi = unsafe { GetDpiForWindow(hwnd) };
+        if let Some(size) = pending_window_size(*pending, old_dpi, wparam as u32) {
+            *pending = size;
+            return 1;
+        }
         return 0;
     }
     // Default-only messages (notably activation sent during popup creation and
@@ -881,10 +951,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if !matches!(
         msg,
         WM_PAINT
-            | WM_ERASEBKGND
             | WM_SIZE
             | WM_GETMINMAXINFO
             | WM_MOUSEMOVE
+            | WM_MOUSELEAVE
             | WM_LBUTTONDOWN
             | WM_LBUTTONUP
             | WM_MOUSEWHEEL
@@ -919,7 +989,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
-        WM_ERASEBKGND => 1,
         WM_SIZE => {
             let w = (lparam as u32 & 0xffff) as i16 as i32;
             let h = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
@@ -951,6 +1020,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             handler.on_mouse_move(x, y);
             0
         }
+        WM_MOUSELEAVE => {
+            handler.on_mouse_leave();
+            0
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam as u32 & 0xffff) as i16 as i32;
             let y = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
@@ -958,6 +1031,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SetCapture(hwnd);
             }
             handler.on_lbutton_down(x, y);
+            // SAFETY: the handler borrow ended. Paint the pressed face now,
+            // even when WM_LBUTTONUP is already waiting in the input queue.
+            unsafe { UpdateWindow(hwnd) };
             0
         }
         WM_LBUTTONUP => {
@@ -1253,10 +1329,9 @@ pub fn destroy_window(hwnd: HWND) {
     }
 }
 
-pub fn set_timer(hwnd: HWND, id: usize, ms: u32) {
-    unsafe {
-        SetTimer(hwnd, id, ms, None);
-    }
+pub fn set_timer(hwnd: HWND, id: usize, ms: u32) -> bool {
+    // SAFETY: WM_TIMER is dispatched by our window procedure, with no callback.
+    unsafe { SetTimer(hwnd, id, ms, None) != 0 }
 }
 
 pub fn kill_timer(hwnd: HWND, id: usize) {

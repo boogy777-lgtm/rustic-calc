@@ -9,8 +9,8 @@ mod tests {
     #[test]
     fn menu_selection_leaves_separator_clear_at_each_dpi() {
         use crate::ui::{metrics, Rect};
-        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
-            let dpi = (96.0 * scale) as u32;
+        for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
+            let scale = crate::ui::DpiScale::new(dpi).factor();
             let fonts = crate::ui::Fonts::new(dpi);
             let hit = Rect::new(9, 0, 100, platform::menu_bar_height(dpi, fonts.body_height));
             let button = crate::app::menu_button_rect(hit, scale);

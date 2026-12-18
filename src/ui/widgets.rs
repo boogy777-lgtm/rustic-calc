@@ -3,6 +3,7 @@ use windows_sys::Win32::Graphics::Gdi::HFONT;
 use crate::actions::{Action, KeySpec, KeyStyle};
 
 use super::canvas::Canvas;
+use super::classic;
 use super::color::Color;
 use super::font::Fonts;
 use super::geometry::{Rect, TextAlign};
@@ -180,85 +181,40 @@ impl<'a> Ui<'a> {
         let hot = enabled && self.hot == Some(id);
         let pressed = enabled && (active || self.pressed == Some(id));
         let radius = self.s(metrics::RADIUS_CONTROL);
-        if !enabled {
-            self.surface(
-                rect,
-                radius,
-                self.palette.disabled_bg,
-                self.palette.disabled_border,
-            );
-            let font = if label.chars().count() > metrics::BUTTON_SMALL_LABEL {
-                self.fonts.button_small
-            } else {
-                self.fonts.button
-            };
-            let pad = self.s(metrics::PAD_BUTTON);
-            self.text(
-                Rect::new(rect.x + pad, rect.y, rect.w - pad * 2, rect.h),
-                label,
-                font,
-                self.palette.disabled_text,
-                TextAlign::Center,
-            );
-            return;
+        let face = classic::key_face(
+            self.palette,
+            style,
+            enabled,
+            pressed,
+            hot,
+            matches!(action, Action::Calculate),
+        );
+        self.surface(rect, radius, face.fill, face.border);
+        if let Some(color) = face.gloss {
+            self.gloss(rect, radius, color);
         }
-        let (base, border, text_color) = match style {
-            KeyStyle::Normal => (
-                self.palette.key_bottom,
-                self.palette.border,
-                self.palette.text,
-            ),
-            KeyStyle::Operator => (
-                self.palette.op_bottom,
-                self.palette.border,
-                self.palette.text,
-            ),
-            KeyStyle::Equals => (
-                self.palette.eq_bottom,
-                self.palette.eq_border,
-                self.palette.text,
-            ),
-            KeyStyle::Memory => (
-                self.palette.key_bottom,
-                self.palette.border,
-                self.palette.muted,
-            ),
-            KeyStyle::Blank => return,
-        };
-        // Form actions share the selection palette; '=' keeps its amber accent.
-        let primary = matches!(action, Action::Calculate);
-        let fill = if pressed {
-            self.palette.key_pressed
-        } else if hot {
-            self.palette.key_hover
-        } else if primary {
-            self.palette.selection_bg
-        } else {
-            base
-        };
-        self.surface(rect, radius, fill, border);
-        self.gloss(rect, radius, style, pressed || hot || primary);
-
-        let font = if label.chars().count() > metrics::BUTTON_SMALL_LABEL {
+        let font = if classic::key_font(label) == metrics::FONT_BUTTON_SMALL {
             self.fonts.button_small
         } else {
             self.fonts.button
         };
         let pad = self.s(metrics::PAD_BUTTON);
         self.text(
-            Rect::new(rect.x + pad, rect.y, rect.w - pad * 2, rect.h),
+            Rect::new(
+                rect.x + pad,
+                rect.y + self.s(face.offset_y),
+                rect.w - pad * 2,
+                rect.h,
+            ),
             label,
             font,
-            text_color,
+            face.text,
             TextAlign::Center,
         );
     }
 
     /// The thin highlight along the top edge that makes keys look raised.
-    fn gloss(&self, rect: Rect, radius: i32, style: KeyStyle, muted: bool) {
-        if muted {
-            return;
-        }
+    fn gloss(&self, rect: Rect, radius: i32, color: Color) {
         let inset = self.s(1.0);
         let top = Rect::new(
             rect.x + inset,
@@ -269,13 +225,6 @@ impl<'a> Ui<'a> {
         let top_radius = self
             .s(metrics::RADIUS_GLOSS)
             .min(radius.saturating_sub(inset));
-        let color = if style == KeyStyle::Equals {
-            self.palette.eq_top
-        } else if style == KeyStyle::Operator {
-            self.palette.op_top
-        } else {
-            self.palette.key_top
-        };
         self.surface(top, top_radius, color, color);
     }
 
@@ -450,17 +399,10 @@ pub fn key_cells<'a>(
     }
     let columns = super::geometry::axis_cells(rect.x, rect.w, cols, gap);
     let row_edges = super::geometry::axis_cells(rect.y, rect.h, rows, gap);
-    let mut occupied = vec![false; cols * rows];
     let mut cells = Vec::with_capacity(keys.len());
-    for key in keys {
-        let Some(slot) = occupied.iter().position(|used| !used) else {
-            break;
-        };
-        if slot >= occupied.len() {
-            break;
-        }
-        let col = slot % cols;
-        let row = slot / cols;
+    for (key, classic::Slot { col, row }) in
+        keys.iter().zip(classic::key_placements(keys, cols, rows))
+    {
         let span_x = key.span_x.max(1).min(cols - col);
         let span_y = key.span_y.max(1).min(rows - row);
         let cell = Rect::new(
@@ -469,11 +411,6 @@ pub fn key_cells<'a>(
             columns[col + span_x - 1].1 - columns[col].0,
             row_edges[row + span_y - 1].1 - row_edges[row].0,
         );
-        for r in row..row + span_y {
-            for c in col..col + span_x {
-                occupied[r * cols + c] = true;
-            }
-        }
         cells.push((cell, key));
     }
     cells

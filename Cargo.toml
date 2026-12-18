@@ -11,7 +11,7 @@ publish = false
 [workspace]
 members = ["crates/calc-app"]
 default-members = [".", "crates/calc-app"]
-exclude = ["editions/slint", "editions/gpui"]
+exclude = ["editions/slint", "editions/gpui", "editions/rune"]
 resolver = "2"
 
 [[bin]]

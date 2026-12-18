@@ -19,7 +19,7 @@
 | --- | --- |
 | `crates/calc-app` | Dependency-free numerical logic and sessions; no UI, Win32, filesystem, network or system clock. Adapters supply dates. |
 | Win32 dependencies | Local `rustic-calc-app` + `windows-sys 0.59` only. |
-| `editions/slint`, `editions/gpui` | Separate manifests/lockfiles; preserve reviewed dependency sets enforced by `tools/check_project.py`. |
+| `editions/slint`, `editions/gpui`, `editions/rune` | Separate manifests/lockfiles; preserve reviewed dependency sets enforced by `tools/check_project.py`. |
 | `src/platform/` | Native API boundary; HWND/message/control/resource lifetimes. |
 | `src/ui/` | Reusable rendering, DPI, geometry, palettes and semantic controls. |
 | `src/views/` | Composition and input→action/state wiring through safe platform helpers; no unsafe blocks or direct OS calls in production views. |
@@ -33,7 +33,8 @@
 - Preserve all eleven modes including WGS84→MSK, RU default + EN,
   System/White/Dark, `Ctrl+1..0`, `Ctrl+U/E`, `Ctrl+G`, native field editing and
   CLI screenshot flags.
-- DPI: `dp * dpi / 96`, once. Keep DP and physical PX distinct; native Windows
+- Apply `src/ui/content_scale.rs` once to content (linear through 100%, cube
+  root above 100%). Keep DP and physical PX distinct. Native Windows
   measurements/suggested rectangles are already PX.
 - Calculators: no update downloader, telemetry, network calls, shell execution
   or registry writes. Distributed builds: no `target-cpu=native`.
@@ -51,8 +52,8 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-- Shared-code/edition changes: require Windows CI for all three editions;
-  root Cargo commands exclude the Slint/GPUI workspaces.
+- Shared-code/edition changes: require Windows CI for all four editions;
+  root Cargo commands exclude the Slint/GPUI/Rune workspaces.
 - Command/installer changes: isolated PowerShell tests; follow
   `scripts/README.md` and `docs/RELEASING.md`.
 - UI changes: capture affected modes in RU/EN and light/dark; test native

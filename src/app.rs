@@ -1,17 +1,25 @@
 use crate::actions::Action;
-use crate::engine::{Mode, WorksheetKind};
+use crate::engine::Mode;
 use crate::i18n::Lang;
 use crate::platform::{self, WindowHandler};
+#[cfg(test)]
+use crate::ui::classic::menu_required_width;
+use crate::ui::classic::slide::{WidthSlide, FRAME_INTERVAL};
+use crate::ui::classic::{self, Command};
 use crate::ui::palette::{self, Palette, ThemeMode};
-use crate::ui::{Canvas, Fonts, Hit, Rect, Ui};
-use crate::views::{mode_client_size, Shared, ViewManager};
+use crate::ui::{metrics, Canvas, Fonts, Hit, Rect, Ui};
+use crate::views::{Shared, ViewManager};
 use rustic_calc_app::startup::mode_shortcut;
+use std::time::Instant;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{
     DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC,
 };
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+const SCREENSHOT_TIMER: usize = 1;
+const WIDTH_TIMER: usize = 2;
 
 pub struct App {
     hwnd: HWND,
@@ -27,6 +35,7 @@ pub struct App {
     last_menu: Option<usize>,
     menu_hits: Vec<Rect>,
     mode: Mode,
+    width_slide: Option<(WidthSlide, Mode)>,
     screenshot: Option<String>,
     palette: &'static Palette,
     system_dark: bool,
@@ -57,6 +66,7 @@ impl App {
             last_menu: None,
             menu_hits: Vec::new(),
             mode,
+            width_slide: None,
             screenshot,
             palette,
             system_dark,
@@ -69,30 +79,13 @@ impl App {
     }
 
     pub fn preferred_client_size(&self, mode: Mode) -> (i32, i32) {
-        let dpi_scale = crate::ui::DpiScale::new(self.dpi);
-        let scale = dpi_scale.factor();
-        let menu_height = dpi_scale.minimum_dp(self.menu_bar_height());
-        let (width, height) = mode_client_size(mode, menu_height);
-        // Use both locales so switching language cannot crowd the outer frame.
-        let menu_width = [Lang::Ru, Lang::En]
-            .into_iter()
-            .map(|lang| {
-                let t = lang.text();
-                let widths: Vec<_> = [
-                    t.menu_view,
-                    t.menu_edit,
-                    t.menu_language,
-                    t.menu_theme,
-                    t.menu_help,
-                ]
-                .iter()
-                .map(|label| platform::text_width(self.hwnd, self.fonts.body, label))
-                .collect();
-                menu_required_width(&widths, scale)
-            })
-            .max()
-            .unwrap_or(0);
-        (width.max(dpi_scale.minimum_dp(menu_width)), height)
+        let (w, h) = classic::client_size(mode, crate::ui::DpiScale::new(self.dpi).factor());
+        (w as i32, h as i32)
+    }
+
+    fn preferred_size_px(&self) -> (i32, i32) {
+        let (w, h) = self.preferred_client_size(self.mode);
+        (platform::scale(w, self.dpi), platform::scale(h, self.dpi))
     }
 
     fn draw_menu_bar(&mut self, canvas: &mut Canvas, width: i32) {
@@ -101,18 +94,8 @@ impl App {
             return;
         }
         let scale = self.shared.scale;
-        let text = self.shared.text();
-        let labels = [
-            text.menu_view,
-            text.menu_edit,
-            text.menu_language,
-            text.menu_theme,
-            text.menu_help,
-        ];
-        let widths: Vec<i32> = labels
-            .iter()
-            .map(|label| canvas.measure(label, self.fonts.body))
-            .collect();
+        let labels = classic::menu_labels(self.shared.lang);
+        let widths = labels.map(|label| canvas.measure(label, self.fonts.body));
         let rects = menu_layout(&widths, width, bar_h, scale);
         let line_ink = canvas.ink_bounds(&labels.join(" "), self.fonts.body);
         canvas.round_rect(
@@ -153,164 +136,42 @@ impl App {
     }
 
     fn menu_items(&self, index: usize) -> Vec<platform::MenuItem> {
-        let t = self.shared.text();
-        let active = platform::mode_command(self.mode);
-        match index {
-            0 => {
-                let worksheets = vec![
-                    platform::MenuItem::item(
-                        t.menu_mortgage,
-                        "Ctrl+7",
-                        platform::MODE_MORTGAGE,
-                        active == platform::MODE_MORTGAGE,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_lease,
-                        "Ctrl+8",
-                        platform::MODE_LEASE,
-                        active == platform::MODE_LEASE,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_mpg,
-                        "Ctrl+9",
-                        platform::MODE_MPG,
-                        active == platform::MODE_MPG,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_l100,
-                        "Ctrl+0",
-                        platform::MODE_L100,
-                        active == platform::MODE_L100,
-                        true,
-                    ),
-                ];
-                vec![
-                    platform::MenuItem::item(
-                        t.menu_standard,
-                        "Ctrl+1",
-                        platform::MODE_STANDARD,
-                        active == platform::MODE_STANDARD,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_scientific,
-                        "Ctrl+2",
-                        platform::MODE_SCIENTIFIC,
-                        active == platform::MODE_SCIENTIFIC,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_programmer,
-                        "Ctrl+3",
-                        platform::MODE_PROGRAMMER,
-                        active == platform::MODE_PROGRAMMER,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_statistics,
-                        "Ctrl+4",
-                        platform::MODE_STATISTICS,
-                        active == platform::MODE_STATISTICS,
-                        true,
-                    ),
-                    platform::MenuItem::separator(),
-                    platform::MenuItem::item(
-                        t.menu_unit,
-                        "Ctrl+5",
-                        platform::MODE_UNIT,
-                        active == platform::MODE_UNIT,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_date,
-                        "Ctrl+6",
-                        platform::MODE_DATE,
-                        active == platform::MODE_DATE,
-                        true,
-                    ),
-                    platform::MenuItem::submenu(t.menu_worksheets, worksheets),
-                    platform::MenuItem::item(
-                        t.menu_coordinates,
-                        "Ctrl+G",
-                        platform::MODE_COORDINATES,
-                        active == platform::MODE_COORDINATES,
-                        true,
-                    ),
-                    platform::MenuItem::separator(),
-                    platform::MenuItem::item(
-                        t.menu_history,
-                        "Ctrl+H",
-                        platform::CMD_HISTORY,
-                        self.shared.show_history,
-                        true,
-                    ),
-                    platform::MenuItem::item(
-                        t.menu_grouping,
-                        "",
-                        platform::CMD_GROUPING,
-                        self.shared.grouping,
-                        true,
-                    ),
-                ]
-            }
-            1 => vec![
-                platform::MenuItem::item(t.menu_copy, "Ctrl+C", platform::CMD_COPY, false, true),
-                platform::MenuItem::item(
-                    t.menu_paste,
-                    "Ctrl+V",
-                    platform::CMD_PASTE,
-                    false,
-                    platform::clipboard_has_text(),
-                ),
-            ],
-            2 => vec![
-                platform::MenuItem::item(
-                    t.lang_russian,
-                    "",
-                    platform::CMD_LANG_RU,
-                    self.shared.lang == Lang::Ru,
-                    true,
-                ),
-                platform::MenuItem::item(
-                    t.lang_english,
-                    "",
-                    platform::CMD_LANG_EN,
-                    self.shared.lang == Lang::En,
-                    true,
-                ),
-            ],
-            3 => vec![
-                platform::MenuItem::item(
-                    t.theme_system,
-                    "",
-                    platform::CMD_THEME_SYSTEM,
-                    self.shared.theme == ThemeMode::System,
-                    true,
-                ),
-                platform::MenuItem::item(
-                    t.theme_white,
-                    "",
-                    platform::CMD_THEME_WHITE,
-                    self.shared.theme == ThemeMode::White,
-                    true,
-                ),
-                platform::MenuItem::item(
-                    t.theme_dark,
-                    "",
-                    platform::CMD_THEME_DARK,
-                    self.shared.theme == ThemeMode::Dark,
-                    true,
-                ),
-            ],
-            4 => vec![
-                platform::MenuItem::item(t.menu_help_item, "F1", platform::CMD_HELP, false, true),
-                platform::MenuItem::item(t.menu_about, "", platform::CMD_ABOUT, false, true),
-            ],
-            _ => Vec::new(),
+        fn native(item: classic::MenuItem) -> platform::MenuItem {
+            let id = match item.command {
+                Command::Mode(mode) => platform::mode_command(mode),
+                Command::Language(Lang::Ru) => platform::CMD_LANG_RU,
+                Command::Language(Lang::En) => platform::CMD_LANG_EN,
+                Command::Theme(ThemeMode::System) => platform::CMD_THEME_SYSTEM,
+                Command::Theme(ThemeMode::White) => platform::CMD_THEME_WHITE,
+                Command::Theme(ThemeMode::Dark) => platform::CMD_THEME_DARK,
+                Command::History => platform::CMD_HISTORY,
+                Command::Grouping => platform::CMD_GROUPING,
+                Command::Copy => platform::CMD_COPY,
+                Command::Paste => platform::CMD_PASTE,
+                Command::Help => platform::CMD_HELP,
+                Command::About => platform::CMD_ABOUT,
+                Command::Separator => return platform::MenuItem::separator(),
+                Command::Worksheets => {
+                    return platform::MenuItem::submenu(
+                        item.label,
+                        item.submenu.into_iter().map(native).collect(),
+                    )
+                }
+            };
+            platform::MenuItem::item(item.label, item.accel, id, item.checked, item.enabled)
         }
+        classic::menu_items(
+            index,
+            self.mode,
+            self.shared.lang,
+            self.shared.theme,
+            self.shared.show_history,
+            self.shared.grouping,
+            index == 1 && platform::clipboard_has_text(),
+        )
+        .into_iter()
+        .map(native)
+        .collect()
     }
 
     fn open_menu(&mut self, index: usize) {
@@ -384,16 +245,80 @@ impl App {
         if self.manager.active_mode() == Some(mode) {
             return;
         }
-        // Set the mode before resizing: WM_GETMINMAXINFO consults it, so a
-        // wide→compact switch must lower the minimum first.
+        let animate = self.screenshot.is_none()
+            && platform::can_slide_width(self.hwnd)
+            && classic::animations_enabled();
+        self.activate_mode(mode, animate.then(Instant::now));
+    }
+
+    fn activate_mode(&mut self, mode: Mode, start: Option<Instant>) {
+        let previous = self.mode;
+        let keep_width = matches!(
+            (previous, mode),
+            (Mode::Scientific, Mode::Programmer) | (Mode::Programmer, Mode::Scientific)
+        );
         self.mode = mode;
-        let (w, h) = self.preferred_client_size(mode);
-        platform::set_client_size(self.hwnd, w, h, self.dpi);
+        self.shared.show_history = false;
+        let (preferred, h) = self.preferred_size_px();
+        let current = platform::client_size(self.hwnd).0;
+        // A wide-to-wide change only adjusts height. Keep a custom width or
+        // let the ongoing slide reach its destination on the original clock.
+        let w = if keep_width {
+            self.shared.client.w.max(preferred)
+        } else {
+            preferred
+        };
+        if !keep_width || start.is_none() {
+            self.stop_slide();
+            // Retarget from the last presented physical width, even on a reversal.
+            self.width_slide = start
+                .and_then(|now| WidthSlide::new(current as f32, w as f32, now))
+                .filter(|_| {
+                    platform::set_timer(self.hwnd, WIDTH_TIMER, FRAME_INTERVAL.as_millis() as u32)
+                })
+                .map(|slide| (slide, previous));
+        }
+        let initial = if self.width_slide.is_some() {
+            current
+        } else {
+            w
+        };
+        platform::set_client_size_px(self.hwnd, initial, h, self.dpi);
         self.shared.client = client_rect(self.hwnd, self.menu_bar_height());
+        // Lay out native child controls once at the destination size.
+        if self.width_slide.is_some() {
+            self.shared.client.w = w;
+        }
         self.manager.activate(mode, &mut self.shared);
+        self.hits.clear();
         self.hot = None;
         self.pressed = None;
         platform::invalidate(self.hwnd);
+    }
+
+    fn stop_slide(&mut self) {
+        if self.width_slide.take().is_some() {
+            platform::kill_timer(self.hwnd, WIDTH_TIMER);
+            self.shared.slide_width = None;
+        }
+    }
+
+    fn advance_slide(&mut self, now: Instant) {
+        let Some((slide, _)) = self.width_slide else {
+            return; // A cancelled timer may still have a queued WM_TIMER.
+        };
+        let (width, finished) = slide.sample(now);
+        if finished {
+            self.stop_slide();
+        }
+        let (current, height) = platform::client_size(self.hwnd);
+        let width = width.round() as i32;
+        if width != current {
+            platform::set_client_size_px(self.hwnd, width, height, self.dpi);
+        }
+        if finished || width != current {
+            platform::invalidate(self.hwnd);
+        }
     }
 
     fn copy(&mut self) {
@@ -420,7 +345,12 @@ impl App {
     }
 
     fn toggle_history(&mut self) {
+        if !classic::has_history_popup(self.mode) {
+            return;
+        }
         self.shared.show_history = !self.shared.show_history;
+        self.hot = None;
+        self.pressed = None;
         platform::invalidate(self.hwnd);
     }
 
@@ -453,20 +383,9 @@ impl App {
             }
             return true;
         }
-        let mode = match id {
-            platform::MODE_STANDARD => Some(Mode::Standard),
-            platform::MODE_SCIENTIFIC => Some(Mode::Scientific),
-            platform::MODE_PROGRAMMER => Some(Mode::Programmer),
-            platform::MODE_STATISTICS => Some(Mode::Statistics),
-            platform::MODE_UNIT => Some(Mode::UnitConversion),
-            platform::MODE_DATE => Some(Mode::DateCalculation),
-            platform::MODE_MORTGAGE => Some(Mode::Worksheet(WorksheetKind::Mortgage)),
-            platform::MODE_LEASE => Some(Mode::Worksheet(WorksheetKind::VehicleLease)),
-            platform::MODE_MPG => Some(Mode::Worksheet(WorksheetKind::FuelMpg)),
-            platform::MODE_L100 => Some(Mode::Worksheet(WorksheetKind::FuelL100)),
-            platform::MODE_COORDINATES => Some(Mode::Coordinates),
-            _ => None,
-        };
+        let mode = rustic_calc_app::startup::MODES
+            .into_iter()
+            .find(|&mode| platform::mode_command(mode) == id);
         if let Some(mode) = mode {
             self.switch_mode(mode);
             return true;
@@ -521,16 +440,6 @@ fn menu_layout(widths: &[i32], width: i32, height: i32, scale: f32) -> Vec<Rect>
         .collect()
 }
 
-fn menu_required_width(widths: &[i32], scale: f32) -> i32 {
-    use crate::ui::metrics;
-    let s = |v: f32| crate::ui::dpi::dp_to_px(v, scale);
-    let count = widths.len() as i32;
-    widths.iter().sum::<i32>()
-        + count * s(metrics::MENU_TEXT_PAD_X) * 2
-        + (count - 1).max(0) * s(metrics::MENU_ITEM_GAP)
-        + s(metrics::MENU_EDGE_PAD) * 2
-}
-
 #[cfg(test)]
 mod menu_fit_tests {
     use super::{
@@ -538,32 +447,36 @@ mod menu_fit_tests {
         menu_title_selected,
     };
 
-    #[test]
-    fn paints_reuse_hit_storage_and_remove_targets_from_the_previous_mode() {
-        use super::App;
-        use crate::{
-            actions::Action, engine::Mode, i18n::Lang, platform::WindowHandler,
-            ui::palette::ThemeMode,
-        };
-        use windows_sys::Win32::{
-            Foundation::HWND,
-            Graphics::Gdi::{GetDC, ReleaseDC, HDC},
-            UI::WindowsAndMessaging::*,
-        };
-        struct PaintWindow(HWND, HDC);
-        impl Drop for PaintWindow {
-            fn drop(&mut self) {
-                unsafe {
-                    ReleaseDC(self.0, self.1);
-                    DestroyWindow(self.0);
-                }
+    use super::App;
+    use crate::{
+        actions::Action,
+        engine::Mode,
+        i18n::Lang,
+        platform::{self, WindowHandler},
+        ui::palette::ThemeMode,
+    };
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{GetDC, ReleaseDC, HDC},
+        UI::WindowsAndMessaging::*,
+    };
+
+    struct PaintWindow(HWND, HDC);
+    impl Drop for PaintWindow {
+        fn drop(&mut self) {
+            unsafe {
+                ReleaseDC(self.0, self.1);
+                DestroyWindow(self.0);
             }
         }
+    }
+
+    fn paint_window() -> PaintWindow {
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
                 windows_sys::w!("STATIC"),
-                windows_sys::w!("Calc1 hit storage regression"),
+                windows_sys::w!("Calc1 hidden paint test"),
                 WS_OVERLAPPEDWINDOW,
                 0,
                 0,
@@ -578,8 +491,113 @@ mod menu_fit_tests {
         assert!(!hwnd.is_null());
         let window = PaintWindow(hwnd, unsafe { GetDC(hwnd) });
         assert!(!window.1.is_null());
+        window
+    }
+
+    #[test]
+    fn native_slide_keeps_equals_visible_on_reversal_and_stops_for_external_resize() {
+        use crate::ui::classic::slide::DURATION;
+        use std::time::Instant;
+
+        let window = paint_window();
+        let mut app = App::new(Mode::Standard, None, Lang::Ru, ThemeMode::White);
+        // SAFETY: this test owns the hidden window until all frames are painted.
+        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window.0) };
+        app.on_created(window.0, dpi);
+        let equals = |app: &mut App| {
+            app.on_paint(window.1);
+            app.hits
+                .iter()
+                .find(|h| matches!(h.action, Action::Equals | Action::ProgEquals))
+                .unwrap()
+                .rect
+        };
+        let compact = platform::client_size(window.0).0;
+        let key = equals(&mut app);
+        let start = Instant::now();
+        app.activate_mode(Mode::Scientific, Some(start));
+        let wide = app.preferred_size_px().0;
+        assert_eq!(platform::client_size(window.0).0, compact);
+        assert!((equals(&mut app).x - key.x).abs() <= 2);
+
+        let midway = start + DURATION / 2;
+        app.advance_slide(midway);
+        let current = platform::client_size(window.0).0;
+        assert!(compact < current && current < wide);
+        let moving = equals(&mut app);
+        assert_eq!((moving.w, moving.h), (key.w, key.h));
+        assert!(moving.x > key.x && moving.right() <= current);
+
+        app.activate_mode(Mode::Standard, Some(midway));
+        assert_eq!(platform::client_size(window.0).0, current);
+        assert!((equals(&mut app).x - moving.x).abs() <= 2);
+        assert!(!app.hits.iter().any(|h| matches!(h.action, Action::Inv)));
+        app.advance_slide(midway + DURATION);
+        assert_eq!(equals(&mut app), key);
+        assert!(app.width_slide.is_none());
+
+        app.activate_mode(Mode::Scientific, None);
+        let manual = wide + 90;
+        let height = platform::client_size(window.0).1;
+        platform::set_client_size_px(window.0, manual, height, dpi);
+        app.on_resize(manual, height);
+        let right = equals(&mut app).right();
+        app.activate_mode(Mode::Programmer, Some(start));
+        assert!(app.width_slide.is_none());
+        assert_eq!(platform::client_size(window.0).0, manual);
+        assert_eq!(equals(&mut app).right(), right);
+        app.activate_mode(Mode::Scientific, Some(start));
+        assert!(app.width_slide.is_none());
+        assert_eq!(platform::client_size(window.0).0, manual);
+
+        app.activate_mode(Mode::Standard, Some(start));
+        app.on_resize(wide, 640);
+        app.on_timer(super::WIDTH_TIMER);
+        assert!(app.width_slide.is_none());
+        assert_eq!(app.shared.client.w, wide);
+        app.on_destroy();
+    }
+
+    #[test]
+    fn native_equals_paints_hover_press_and_release_into_a_gdi_bitmap() {
+        let window = paint_window();
+        let mut app = App::new(Mode::Standard, None, Lang::Ru, ThemeMode::White);
+        app.on_created(window.0, 96);
+        let (w, h) = platform::client_size(window.0);
+        let frame = crate::ui::Canvas::new(window.1, w, h).unwrap();
+        let dc = frame.buffer_dc();
+        app.on_paint(dc);
+        let key = app
+            .hits
+            .iter()
+            .find(|h| matches!(h.action, Action::Equals))
+            .unwrap()
+            .rect;
+        // Sample below the gloss and above the glyph, away from antialiased edges.
+        let (x, y) = (key.x + key.w / 2, key.y + key.h / 4);
+        // SAFETY: frame owns the selected bitmap and DC throughout this test.
+        let pixel = || unsafe { windows_sys::Win32::Graphics::Gdi::GetPixel(dc, x, y) };
+        assert_eq!(pixel(), app.palette.eq_bottom);
+        app.on_mouse_move(x, y);
+        app.on_paint(dc);
+        assert_eq!(pixel(), app.palette.eq_hover);
+        app.on_lbutton_down(x, y);
+        app.on_paint(dc);
+        assert_eq!(pixel(), app.palette.eq_pressed);
+        app.on_lbutton_up(x, y);
+        app.on_paint(dc);
+        assert_eq!(pixel(), app.palette.eq_hover);
+        app.on_mouse_leave();
+        app.on_paint(dc);
+        assert_eq!(pixel(), app.palette.eq_bottom);
+        app.on_destroy();
+    }
+
+    #[test]
+    fn paints_reuse_hit_storage_and_remove_targets_from_the_previous_mode() {
+        let window = paint_window();
         let mut app = App::new(Mode::Programmer, None, Lang::Ru, ThemeMode::White);
-        app.on_created(hwnd, 96);
+        app.on_created(window.0, 96);
         app.on_paint(window.1);
         assert!(app
             .hits
@@ -596,6 +614,19 @@ mod menu_fit_tests {
 
         app.switch_mode(Mode::Standard);
         app.on_paint(window.1);
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_H};
+        assert!(app.on_char('7'));
+        assert!(app.on_key(VK_H, true));
+        assert!(app.shared.show_history);
+        app.on_paint(window.1);
+        assert!(app.on_key(VK_ESCAPE, false));
+        assert!(!app.shared.show_history);
+        assert_eq!(app.manager.active_ref().unwrap().display(&app.shared), "7");
+        assert!(app.on_key(VK_H, true));
+        let key = app.hits[0].rect;
+        app.on_lbutton_down(key.x + 1, key.y + 1);
+        assert!(app.pressed.is_none());
+        assert!(!app.shared.show_history);
         assert_eq!(app.hits.as_ptr(), storage);
         assert_eq!(app.hits.capacity(), capacity);
         assert!(!app.hits.is_empty());
@@ -609,47 +640,10 @@ mod menu_fit_tests {
 
     #[test]
     fn native_date_edits_survive_dpi_round_trip_without_size_accumulation() {
-        use super::App;
-        use crate::{
-            engine::Mode,
-            i18n::Lang,
-            platform::{self, WindowHandler},
-            ui::palette::ThemeMode,
-        };
-        use windows_sys::Win32::{
-            Foundation::HWND,
-            UI::{
-                Input::KeyboardAndMouse::{VK_1, VK_E, VK_RETURN},
-                WindowsAndMessaging::*,
-            },
-        };
-        struct HiddenWindow(HWND);
-        impl Drop for HiddenWindow {
-            fn drop(&mut self) {
-                unsafe {
-                    DestroyWindow(self.0);
-                }
-            }
-        }
-        // Hidden, test-owned HWND; no global display settings or foreground changes.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                windows_sys::w!("STATIC"),
-                windows_sys::w!("Calc1 DPI regression"),
-                WS_OVERLAPPEDWINDOW,
-                0,
-                0,
-                640,
-                480,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            )
-        };
-        assert!(!hwnd.is_null());
-        let _window = HiddenWindow(hwnd);
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_1, VK_E, VK_RETURN};
+
+        let window = paint_window();
+        let hwnd = window.0;
         let mut app = App::new(Mode::DateCalculation, None, Lang::Ru, ThemeMode::White);
         app.on_created(hwnd, 96);
         let original_size = app.preferred_client_size(Mode::DateCalculation);
@@ -719,6 +713,14 @@ mod menu_fit_tests {
                 let width = menu_required_width(&widths, scale);
                 let height = platform::menu_bar_height(dpi, fonts.body_height);
                 let rects = menu_layout(&widths, width, height, scale);
+                assert_eq!(height, s(super::classic::menu_height(scale)));
+                let shared_widths = super::classic::menu_widths(lang, scale);
+                for (rect, measured) in rects.iter().zip(shared_widths) {
+                    assert_eq!(rect.w, s(measured));
+                }
+                let (client_w, _) =
+                    super::classic::client_size(crate::engine::Mode::Standard, scale);
+                assert!(s(client_w) >= width);
                 assert_eq!(rects[0].x, s(metrics::MENU_EDGE_PAD));
                 assert_eq!(
                     width - rects.last().unwrap().right(),
@@ -751,8 +753,8 @@ mod menu_fit_tests {
 
     #[test]
     fn measured_labels_fit_compact_bar_at_supported_scales() {
-        for dpi in [96, 120, 144, 192] {
-            let scale = dpi as f32 / 96.0;
+        for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
+            let scale = crate::ui::DpiScale::new(dpi).factor();
             // Representative measured widths including a long Russian Help label.
             let labels: Vec<_> = [29, 55, 35, 38, 55]
                 .into_iter()
@@ -791,14 +793,14 @@ impl WindowHandler for App {
         self.dpi = dpi;
         self.fonts = Fonts::new(dpi);
         self.shared.attach(hwnd, dpi, self.fonts.body);
-        let (w, h) = self.preferred_client_size(self.mode);
-        platform::set_client_size(hwnd, w, h, dpi);
+        let (w, h) = self.preferred_size_px();
+        platform::set_client_size_px(hwnd, w, h, dpi);
         self.shared.client = client_rect(hwnd, self.menu_bar_height());
         platform::set_window_title(hwnd, self.shared.text().app_title);
         self.sync_theme();
         self.manager.activate(self.mode, &mut self.shared);
         if self.screenshot.is_some() {
-            platform::set_timer(hwnd, 1, 700);
+            platform::set_timer(hwnd, SCREENSHOT_TIMER, 700);
         }
     }
 
@@ -813,6 +815,7 @@ impl WindowHandler for App {
             self.palette.bg_bottom,
         );
         self.draw_menu_bar(&mut canvas, w);
+        self.shared.slide_width = self.width_slide.map(|_| w);
         let palette = self.palette;
         let scale = self.shared.scale;
         let App {
@@ -824,14 +827,41 @@ impl WindowHandler for App {
             pressed,
             ..
         } = self;
+        if self.mode == Mode::Standard {
+            if let Some((_, previous @ (Mode::Scientific | Mode::Programmer))) = self.width_slide {
+                // Paint the departing columns only. The active UI below clears
+                // these hits and assigns stable IDs to the working numeric keys.
+                let mut ui = Ui::new(&mut canvas, fonts, palette, scale, None, None, hits);
+                manager.paint_extras(previous, &mut ui, shared);
+            }
+        }
         let mut ui = Ui::new(&mut canvas, fonts, palette, scale, *hot, *pressed, hits);
         if let Some(view) = manager.active_mut() {
             view.paint(&mut ui, shared);
+            if shared.show_history && classic::has_history_popup(view.mode()) {
+                let w = ui.s(metrics::SIDEBAR_W);
+                let m = ui.s(metrics::MARGIN);
+                let history = view.history();
+                let recent = &history[history.len().saturating_sub(metrics::HISTORY_VISIBLE)..];
+                ui.history(
+                    Rect::new(
+                        shared.slide_width.unwrap_or(shared.client.right()) - w - m,
+                        shared.client.y + m,
+                        w,
+                        ui.s(metrics::HISTORY_POPUP_H),
+                    ),
+                    recent,
+                    shared.text().menu_history,
+                    None,
+                );
+            }
         }
         canvas.present();
     }
 
     fn on_resize(&mut self, width: i32, height: i32) {
+        // Only external resizes reach here. Never fight a user drag or maximize.
+        self.stop_slide();
         if width <= 0 || height <= 0 {
             return;
         }
@@ -858,13 +888,26 @@ impl WindowHandler for App {
             }
             return;
         }
+        if self.shared.show_history {
+            platform::set_hand_cursor(false);
+            return;
+        }
         if self.hot_menu.take().is_some() {
             platform::invalidate(self.hwnd);
         }
         let id = Ui::hit_at(&self.hits, x, y).map(|hit| hit.id);
         platform::set_hand_cursor(id.is_some());
         if id != self.hot {
+            if self.hot.is_none() {
+                platform::track_mouse_leave(self.hwnd);
+            }
             self.hot = id;
+            platform::invalidate(self.hwnd);
+        }
+    }
+
+    fn on_mouse_leave(&mut self) {
+        if self.hot.take().is_some() {
             platform::invalidate(self.hwnd);
         }
     }
@@ -893,6 +936,10 @@ impl WindowHandler for App {
             return;
         }
         self.pressed_menu = None;
+        if self.shared.show_history {
+            self.toggle_history();
+            return;
+        }
         let id = Ui::hit_at(&self.hits, x, y).map(|hit| hit.id);
         self.hot = id;
         self.pressed = id;
@@ -910,6 +957,9 @@ impl WindowHandler for App {
             }
             return;
         }
+        if self.shared.show_history {
+            return;
+        }
         let hit = Ui::hit_at(&self.hits, x, y);
         let pressed = self.pressed;
         self.pressed = None;
@@ -925,6 +975,10 @@ impl WindowHandler for App {
     }
 
     fn on_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        if !ctrl && vk == VK_ESCAPE && self.shared.show_history {
+            self.toggle_history();
+            return true;
+        }
         if !ctrl && vk == VK_F10 {
             self.open_menu(0);
             return true;
@@ -1021,10 +1075,14 @@ impl WindowHandler for App {
     }
 
     fn on_timer(&mut self, id: usize) {
-        if id != 1 {
+        if id == WIDTH_TIMER {
+            self.advance_slide(Instant::now());
             return;
         }
-        platform::kill_timer(self.hwnd, 1);
+        if id != SCREENSHOT_TIMER {
+            return;
+        }
+        platform::kill_timer(self.hwnd, SCREENSHOT_TIMER);
         if let Some(path) = self.screenshot.take() {
             if let Err(err) = platform::capture_window_png(self.hwnd, &path) {
                 let _ = std::fs::write(format!("{path}.error"), err);
@@ -1042,6 +1100,7 @@ impl WindowHandler for App {
         if self.dpi == dpi {
             return;
         }
+        self.stop_slide();
         // Popup MenuStyle borrows HFONTs. Destroy it before dropping old fonts.
         platform::close_menus();
         self.menu_hits.clear();
@@ -1061,6 +1120,12 @@ impl WindowHandler for App {
     }
 
     fn on_setting_change(&mut self) {
+        if self.width_slide.is_some() && !classic::animations_enabled() {
+            self.stop_slide();
+            let (w, h) = self.preferred_size_px();
+            platform::set_client_size_px(self.hwnd, w, h, self.dpi);
+            platform::invalidate(self.hwnd);
+        }
         let system_dark = platform::system_prefers_dark();
         if system_dark == self.system_dark {
             return;
@@ -1127,7 +1192,8 @@ impl WindowHandler for App {
     }
 
     fn on_destroy(&mut self) {
-        platform::kill_timer(self.hwnd, 1);
+        self.stop_slide();
+        platform::kill_timer(self.hwnd, SCREENSHOT_TIMER);
         platform::close_menus();
         self.manager.shutdown(&mut self.shared);
         platform::delete_brush(self.control_brush);

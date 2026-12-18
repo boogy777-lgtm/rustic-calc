@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Win32', 'Slint', 'GPUI')]
+    [ValidateSet('Win32', 'Slint', 'GPUI', 'Rune')]
     [string] $Edition,
     [Parameter(Mandatory = $true)]
     [string] $OutputPath
@@ -16,6 +16,7 @@ $manifests = @{
     Win32 = 'Cargo.toml'
     Slint = 'editions\slint\Cargo.toml'
     GPUI = 'editions\gpui\Cargo.toml'
+    Rune = 'editions\rune\Cargo.toml'
 }
 $manifestPath = Join-Path $root $manifests[$Edition]
 $outputPath = [IO.Path]::GetFullPath($OutputPath)
@@ -109,6 +110,27 @@ function Get-PackageLegalFiles([object] $Package) {
     $packageRoot = [IO.Path]::GetFullPath((Split-Path -Parent ([string]$Package.manifest_path)))
     $packageRootPrefix = $packageRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $files = [Collections.Generic.SortedDictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $sourceKind = 'locked crate archive'
+
+    # Rune's Git workspace shares one MIT license across crates/<package>.
+    # Resolve only known files in this locked checkout, never arbitrary parents
+    # of registry crates. Include the cursor notices and embedded Inter license.
+    if ($Edition -eq 'Rune' -and $Package.source -cmatch '^git\+https://github\.com/anomalyco/rune\?rev=([0-9a-f]{40})#\1$') {
+        $crates = Split-Path -Parent $packageRoot
+        if ((Split-Path -Leaf $crates) -cne 'crates' -or
+            (Split-Path -Leaf $packageRoot) -cne $Package.name) {
+            throw "Unexpected workspace path for Rune package $($Package.name)."
+        }
+        $workspace = Split-Path -Parent $crates
+        $sourceKind = 'locked Rune Git checkout'
+        $files['workspace/LICENSE'] = Join-Path $workspace 'LICENSE'
+        if ($Package.name -ceq 'rune') {
+            $files['workspace/THIRD_PARTY_NOTICES.md'] = Join-Path $workspace 'THIRD_PARTY_NOTICES.md'
+        }
+        if ($Package.name -ceq 'rune-text-fonts') {
+            $files['assets/Inter-LICENSE.txt'] = Join-Path $packageRoot 'assets/Inter-LICENSE.txt'
+        }
+    }
 
     if (-not [string]::IsNullOrWhiteSpace([string]$Package.license_file)) {
         $declaredPath = [string]$Package.license_file
@@ -149,7 +171,7 @@ function Get-PackageLegalFiles([object] $Package) {
             RelativePath = $_.Key
             FullPath = $_.Value
             SourceUrl = ''
-            SourceKind = 'locked crate archive'
+            SourceKind = $sourceKind
             ProvenanceNote = ''
             Sha256 = ''
         }

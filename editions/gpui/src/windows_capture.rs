@@ -16,6 +16,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 #[path = "../../../src/platform/png.rs"]
 mod png;
+#[path = "../../../src/platform/titlebar.rs"]
+mod titlebar;
 
 struct WindowSearch {
     process_id: u32,
@@ -62,6 +64,14 @@ fn find_unique_app_window(title: &'static str) -> Result<HWND, String> {
             "expected one visible GPUI top-level window titled {title:?}, found {}",
             search.matches.len()
         )),
+    }
+}
+
+/// Only change the frame belonging to this instance. Other editions can have
+/// exactly the same title, even when running side by side.
+pub(super) fn set_titlebar_theme(title: &'static str, dark: bool) {
+    if let Ok(hwnd) = find_unique_app_window(title) {
+        titlebar::set_dark_titlebar(hwnd, dark);
     }
 }
 
@@ -215,13 +225,18 @@ fn validate_pixels(width: u32, height: u32, pixels: &[u8]) -> Result<(), String>
         return Err("capture buffer has invalid dimensions".into());
     }
 
-    let step = (pixel_count / 16_384).max(1);
+    // PrintWindow can return the title bar and frame before GPUI presents
+    // its first drawable. Sample the interior so a blank client is retried.
+    let (width, height) = (width as usize, height as usize);
+    let (dx, dy) = (width / 8, height / 8);
     let mut distinct = HashSet::new();
-    for index in (0..pixel_count).step_by(step) {
-        let pixel = &pixels[index * 4..index * 4 + 3];
-        distinct.insert([pixel[0], pixel[1], pixel[2]]);
-        if distinct.len() >= 4 {
-            return Ok(());
+    for y in (dy..height - dy).step_by((height / 128).max(1)) {
+        for x in (dx..width - dx).step_by((width / 128).max(1)) {
+            let i = (y * width + x) * 4;
+            distinct.insert([pixels[i], pixels[i + 1], pixels[i + 2]]);
+            if distinct.len() >= 4 {
+                return Ok(());
+            }
         }
     }
     Err("captured pixels are blank or nearly uniform".into())
@@ -230,6 +245,24 @@ fn validate_pixels(width: u32, height: u32, pixels: &[u8]) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::validate_pixels;
+
+    #[test]
+    fn a_painted_title_bar_does_not_make_a_black_client_ready() {
+        let mut pixels = vec![0; 320 * 440 * 4];
+        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i % 320, i / 320);
+            if !(31..432).contains(&y) || !(8..312).contains(&x) {
+                pixel[0] = (x + y) as u8;
+            }
+        }
+        assert!(validate_pixels(320, 440, &pixels).is_err());
+        for y in 190..210 {
+            for x in 100..140 {
+                pixels[(y * 320 + x) * 4] = x as u8;
+            }
+        }
+        assert!(validate_pixels(320, 440, &pixels).is_ok());
+    }
 
     #[test]
     fn pixel_validation_rejects_uniform_frames_and_accepts_visible_detail() {

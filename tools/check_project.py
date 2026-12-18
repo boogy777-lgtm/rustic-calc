@@ -7,16 +7,37 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = Path('crates/calc-app')
+RUNE_PIN = {
+    'git': 'https://github.com/anomalyco/rune',
+    'rev': 'ebedb253f7053833a1dc6d0c00513977654bf944',
+    'default-features': False,
+}
 EDITION_DEPS = {
     'slint': ({'slint': '=1.18.1', 'windows-sys': '0.59'}, {'slint-build': '=1.18.1'}),
     'gpui': ({'gpui': '=0.2.2', 'windows-sys': '0.59'}, {}),
+    'rune': ({'rune': RUNE_PIN, 'windows-sys': '0.59'}, {}),
 }
 
 
 def check_edition(name, version, errors):
     path = ROOT / 'editions' / name / 'Cargo.toml'
-    if not path.is_file():
+    lock = path.with_name('Cargo.lock')
+    if not path.is_file() or not lock.is_file():
+        errors.append(f'{name}: edition must have an independent manifest and lockfile.')
         return
+    # All toolkits compile the Win32 source directly. A copied palette or
+    # menu can pass a screenshot test once and then silently drift.
+    entry = path.parent / 'src' / 'main.rs'
+    shared = ROOT / 'src' / 'ui' / 'classic.rs'
+    imports = re.findall(r'#\[path\s*=\s*"([^"]+)"\]\s*mod classic;', entry.read_text(encoding='utf-8'))
+    if len(imports) != 1 or (entry.parent / imports[0]).resolve() != shared or not shared.is_file():
+        errors.append(f'{name}: import the shared Win32 presentation from src/ui/classic.rs.')
+    if name == 'rune':
+        packages = tomllib.loads(lock.read_text(encoding='utf-8'))['package']
+        rev = RUNE_PIN['rev']
+        source = f"git+{RUNE_PIN['git']}?rev={rev}#{rev}"
+        if {p.get('source') for p in packages if p['name'] == 'rune'} != {source}:
+            errors.append('rune: Cargo.lock must match the reviewed Anomaly revision.')
     cargo = tomllib.loads(path.read_text(encoding='utf-8'))
     if cargo['package']['version'] != version or cargo['package'].get('publish') is not False:
         errors.append(f'{name}: edition must match the release version and remain unpublished.')
@@ -31,6 +52,12 @@ def check_edition(name, version, errors):
     for table, rules in ((deps, approved), (builds, approved_build)):
         for dep, spec in table.items():
             if dep == 'rustic-calc-app' and table is deps:
+                continue
+            if isinstance(rules.get(dep), dict):
+                if not isinstance(spec, dict) or {
+                    key: value for key, value in spec.items() if key != 'features'
+                } != rules[dep]:
+                    errors.append(f'{name}: {dep} must use the reviewed Git revision and options.')
                 continue
             requested = spec.get('version') if isinstance(spec, dict) else spec
             if dep not in rules or rules[dep] != requested or (
@@ -66,6 +93,8 @@ def main():
         if any(table.get(key) for key in ('dependencies', 'build-dependencies', 'dev-dependencies')):
             errors.append('The shared application crate must remain dependency-free.')
     for name in EDITION_DEPS:
+        if f'editions/{name}' not in cargo.get('workspace', {}).get('exclude', []):
+            errors.append(f'{name}: edition must stay outside the Win32 workspace.')
         check_edition(name, package['version'], errors)
     config = (ROOT / '.cargo/config.toml').read_text(encoding='utf-8')
     if 'target-cpu=native' in config:

@@ -10,7 +10,7 @@ $issPath = Join-Path $root 'packaging\RusticCalc.iss'
 $buildText = [IO.File]::ReadAllText($buildPath)
 $issText = [IO.File]::ReadAllText($issPath)
 
-foreach ($scriptName in @('Build-Portable.ps1', 'Build-LicenseNotices.ps1', 'License-Notice-Exceptions.psd1', 'Build-Release.ps1', 'Build-Editions.ps1', 'Verify-EditionArtifacts.ps1', 'Test-Installer.ps1', 'Smoke-Test.ps1', 'Test-SlintDpi.ps1')) {
+foreach ($scriptName in @('Build-Portable.ps1', 'Build-LicenseNotices.ps1', 'License-Notice-Exceptions.psd1', 'Build-Release.ps1', 'Build-Editions.ps1', 'Verify-EditionArtifacts.ps1', 'Test-Installer.ps1', 'Smoke-Test.ps1', 'Test-EditionParity.ps1', 'Test-SlintDpi.ps1', 'Set-CalcCommand.ps1', 'Test-CalcCommand.ps1')) {
     $tokens = $null
     $parseErrors = $null
     $scriptPath = Join-Path $PSScriptRoot $scriptName
@@ -39,8 +39,8 @@ foreach ($package in $noticeExceptions.Packages.Values) {
     }
 }
 
-if ($buildText -notmatch "ValidateSet\('Win32', 'Slint', 'GPUI'\)") {
-    throw 'Release packaging must expose exactly the three supported edition names.'
+if ($buildText -notmatch "ValidateSet\('Win32', 'Slint', 'GPUI', 'Rune'\)") {
+    throw 'Release packaging must expose exactly the four supported edition names.'
 }
 foreach ($required in @(
     'Assert-X64Pe',
@@ -50,16 +50,21 @@ foreach ($required in @(
     '0x2000',
     'Rustic Calc (Slint)',
     'Rustic Calc (GPUI)',
+    'Rustic Calc (Rune)',
     'RusticCalc-Slint.exe',
     'RusticCalc-GPUI.exe',
+    'RusticCalc-Rune.exe',
     'RusticCalc-Slint-Setup.exe',
     'RusticCalc-GPUI-Setup.exe',
+    'RusticCalc-Rune-Setup.exe',
     'SHA256SUMS-Slint.txt',
     'SHA256SUMS-GPUI.txt',
+    'SHA256SUMS-Rune.txt',
     'Build-LicenseNotices.ps1',
     'THIRD-PARTY-NOTICES-Win32.txt',
     'THIRD-PARTY-NOTICES-Slint.txt',
     'THIRD-PARTY-NOTICES-GPUI.txt',
+    'THIRD-PARTY-NOTICES-Rune.txt',
     '$files.Notices',
     '$stagedNotices',
     'AppNoticeBundlePath=',
@@ -82,7 +87,7 @@ $appIds = [regex]::Matches(
     $issText,
     '(?mi)^\s*#define EditionAppId "\{\{([0-9A-F-]{36})\}"\s*$'
 ) | ForEach-Object { $_.Groups[1].Value }
-if ($appIds.Count -ne 3 -or @($appIds | Select-Object -Unique).Count -ne 3) {
+if ($appIds.Count -ne 4 -or @($appIds | Select-Object -Unique).Count -ne 4) {
     throw 'Each edition must have a distinct, stable installer AppId.'
 }
 foreach ($required in @(
@@ -90,40 +95,36 @@ foreach ($required in @(
     '#if AppEdition == "Win32"',
     '#elif AppEdition == "Slint"',
     '#elif AppEdition == "GPUI"',
+    '#elif AppEdition == "Rune"',
     'DefaultDirName={localappdata}\Programs\{#EditionDirectoryName}',
     '#ifndef AppNoticeBundlePath',
     'Source: "{#AppNoticeBundlePath}"; DestDir: "{app}\licenses"; DestName: "THIRD-PARTY-NOTICES.txt"',
     'Rustic Calc Slint',
     'Rustic Calc GPUI',
+    'Rustic Calc Rune',
     'RusticCalc-Slint-Setup',
     'RusticCalc-GPUI-Setup',
+    'RusticCalc-Rune-Setup',
     'Name: "{group}\{#EditionAppName}"',
     'Name: "{autodesktop}\{#EditionAppName}"',
-    'EditionAppId "{{2C85D442-432B-42CD-987B-1738EAE56F13}'
+    'EditionAppId "{{2C85D442-432B-42CD-987B-1738EAE56F13}',
+    'Name: "cmdalias"; Description: "{cm:CmdAlias}"; Flags: unchecked',
+    'WizardIsTaskSelected(''cmdalias'')',
+    'Check: OwnsCmdAlias',
+    'Uninstall -ExpectedSourcePath',
+    'CompareText(Source, ExpandConstant(''{app}\RusticCalc.exe'')) = 0'
 )) {
     if (-not $issText.Contains($required)) { throw "RusticCalc.iss is missing contract: $required" }
 }
 
-$aliasTaskIndex = $issText.IndexOf('Name: "cmdalias"', [StringComparison]::Ordinal)
-$aliasGuardIndex = $issText.LastIndexOf('#if AppEdition == "Win32"', $aliasTaskIndex, [StringComparison]::Ordinal)
-$aliasGuardEnd = $issText.IndexOf('#endif', $aliasTaskIndex, [StringComparison]::Ordinal)
-if ($aliasTaskIndex -lt 0 -or $aliasGuardIndex -lt 0 -or $aliasGuardEnd -lt $aliasTaskIndex) {
-    throw 'The optional CMD alias task must exist only in the Win32 installer edition.'
-}
-
-$uninstallIndex = $issText.IndexOf('[UninstallRun]', [StringComparison]::Ordinal)
-$codeEndIndex = $issText.IndexOf('procedure CurUninstallStepChanged', [StringComparison]::Ordinal)
-$aliasCodeGuard = $issText.LastIndexOf('#if AppEdition == "Win32"', $uninstallIndex, [StringComparison]::Ordinal)
-$aliasCodeGuardEnd = $issText.IndexOf('#endif', $codeEndIndex, [StringComparison]::Ordinal)
-if ($uninstallIndex -lt 0 -or $codeEndIndex -lt $uninstallIndex -or
-    $aliasCodeGuard -lt 0 -or $aliasCodeGuardEnd -lt $codeEndIndex) {
-    throw 'CMD alias ownership and uninstall hooks must be compiled only for Win32.'
+if ($issText.Substring($issText.IndexOf('[Tasks]')) -match '(?m)^\s*#(?:el)?if\s+AppEdition') {
+    throw 'The optional CMD task, helpers and ownership checks must be shared by all editions.'
 }
 
 $noticeScript = Join-Path $PSScriptRoot 'Build-LicenseNotices.ps1'
 $noticeTestDir = Join-Path ([IO.Path]::GetTempPath()) ('rustic-calc-notices-' + [guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($noticeTestDir) | Out-Null
-$noticeEditions = if ($IncludeEditions) { @('Win32', 'Slint', 'GPUI') } else { @('Win32') }
+$noticeEditions = if ($IncludeEditions) { @('Win32', 'Slint', 'GPUI', 'Rune') } else { @('Win32') }
 try {
     foreach ($editionName in $noticeEditions) {
         $first = Join-Path $noticeTestDir "$editionName-first.txt"
@@ -156,6 +157,11 @@ try {
                 throw "$editionName notice output is missing audit contract: $requiredNoticeContract"
             }
         }
+        if ($editionName -eq 'Rune') {
+            foreach ($runeText in @('Package: rune 0.0.1', 'Copyright (c) 2026 Anomaly', 'THIRD_PARTY_NOTICES.md', 'Inter-LICENSE.txt', 'git+https://github.com/anomalyco/rune?rev=')) {
+                if (-not $noticeText.Contains($runeText)) { throw "Rune notice output is missing: $runeText" }
+            }
+        }
         if ($editionName -eq 'Slint') {
             foreach ($generatedInput in @('gl_generator 0.14.0', 'khronos_api 3.1.0')) {
                 if ($noticeText -notmatch "(?m)^Package: $([regex]::Escape($generatedInput))`r?`nGraph: build-only/codegen dependency closure$") {
@@ -177,7 +183,8 @@ try {
     $editionAssets = @(
         @{ Suffix = ''; Notice = 'THIRD-PARTY-NOTICES-Win32.txt' },
         @{ Suffix = '-Slint'; Notice = 'THIRD-PARTY-NOTICES-Slint.txt' },
-        @{ Suffix = '-GPUI'; Notice = 'THIRD-PARTY-NOTICES-GPUI.txt' }
+        @{ Suffix = '-GPUI'; Notice = 'THIRD-PARTY-NOTICES-GPUI.txt' },
+        @{ Suffix = '-Rune'; Notice = 'THIRD-PARTY-NOTICES-Rune.txt' }
     )
     $expectedLines = foreach ($editionAsset in $editionAssets) {
         $suffix = $editionAsset.Suffix
@@ -194,10 +201,10 @@ try {
     & $verify -Directory $hashTestDir
     $combined = Join-Path $hashTestDir 'SHA256SUMS-Editions.txt'
     if (([IO.File]::ReadAllLines($combined) -join "`n") -cne ($expectedLines -join "`n")) {
-        throw 'Combined manifest does not contain the expected six executables and three notice bundles.'
+        throw 'Combined manifest does not contain the expected eight executables and four notice bundles.'
     }
     & $verify -Directory $hashTestDir
-    [IO.File]::AppendAllText((Join-Path $hashTestDir 'RusticCalc-GPUI-Setup.exe'), 'tampered')
+    [IO.File]::AppendAllText((Join-Path $hashTestDir 'RusticCalc-Rune-Setup.exe'), 'tampered')
     try {
         & $verify -Directory $hashTestDir
         throw 'Checksum verifier accepted a modified EXE.'

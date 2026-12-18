@@ -4,10 +4,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{CBN_SELCHANGE, EN_CHANGE};
 
 use super::{Shared, View};
 use crate::actions::{Action, KeyStyle};
-use crate::coordinates::catalogue;
 use crate::engine::Mode;
 use crate::i18n::coordinates as strings;
 use crate::platform;
+use crate::ui::classic::coordinate_text;
 use crate::ui::{metrics, Rect, Stack, Ui};
 use rustic_calc_app::coordinate_session::{
     CoordinateInputField, CoordinateSession, CoordinateTemplateSelection,
@@ -196,23 +196,21 @@ impl CoordinateView {
         self.clear_result();
         match self.session.calculate() {
             Ok(point) => {
-                platform::set_text(self.controls[NORTHING], &format!("{:.3}", point.northing_m));
-                platform::set_text(self.controls[EASTING], &format!("{:.3}", point.easting_m));
+                platform::set_text(
+                    self.controls[NORTHING],
+                    &coordinate_text::value(point.northing_m),
+                );
+                platform::set_text(
+                    self.controls[EASTING],
+                    &coordinate_text::value(point.easting_m),
+                );
             }
             Err(_) => {}
         }
     }
 
     fn info_text(shared: &Shared) -> String {
-        let text = strings::text(shared.lang);
-        format!(
-            "{}{}\r\n{}: {}\r\n\r\n{}",
-            text.help,
-            catalogue::SOURCE,
-            text.revision,
-            catalogue::REVISION,
-            catalogue::LICENSE.replace('\n', "\r\n")
-        )
+        coordinate_text::help(shared.lang).replace('\n', "\r\n")
     }
 
     fn create_controls(&mut self, shared: &Shared) {
@@ -298,23 +296,7 @@ impl CoordinateView {
     }
 
     fn source_note(&self, shared: &Shared) -> String {
-        let t = strings::text(shared.lang);
-        if let Some(template) = self.session.selected_template() {
-            let status = if self.session.definition().trim() == template.definition {
-                t.original
-            } else {
-                t.modified
-            };
-            format!(
-                "{}: geo-ts/msk · {} · {status}",
-                t.source,
-                template.id.as_str()
-            )
-        } else if self.session.templates().is_empty() && self.session.definition().is_empty() {
-            t.no_templates.into()
-        } else {
-            t.custom_status.into()
-        }
+        coordinate_text::source(&self.session, &self.session.templates(), shared.lang)
     }
 
     fn template_index(&self) -> usize {
@@ -332,8 +314,8 @@ impl CoordinateView {
 
     fn output_text(&self, northing: bool) -> String {
         match self.session.result() {
-            Some(Ok(output)) if northing => format!("{:.3}", output.northing_m),
-            Some(Ok(output)) => format!("{:.3}", output.easting_m),
+            Some(Ok(output)) if northing => coordinate_text::value(output.northing_m),
+            Some(Ok(output)) => coordinate_text::value(output.easting_m),
             _ => String::new(),
         }
     }
@@ -476,16 +458,7 @@ impl View for CoordinateView {
     }
 
     fn display(&self, shared: &Shared) -> String {
-        let text = strings::text(shared.lang);
-        match self.session.result() {
-            Some(Ok(point)) => {
-                format!(
-                    "{}: {:.3}\r\n{}: {:.3}",
-                    text.northing, point.northing_m, text.easting, point.easting_m
-                )
-            }
-            _ => String::new(),
-        }
+        coordinate_text::copy(&self.session, shared.lang)
     }
 }
 
@@ -494,7 +467,7 @@ mod tests {
     use super::*;
     use crate::i18n::Lang;
     use crate::ui::Fonts;
-    use rustic_calc_app::coordinates::Error;
+    use rustic_calc_app::coordinates::{catalogue, Error};
 
     #[test]
     fn all_catalogue_regions_exist_but_missing_definitions_are_not_fabricated() {

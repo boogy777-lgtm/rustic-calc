@@ -18,6 +18,11 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    #[cfg(test)]
+    pub(crate) fn buffer_dc(&self) -> HDC {
+        self.mem
+    }
+
     pub fn new(target: HDC, width: i32, height: i32) -> Option<Self> {
         if width <= 0 || height <= 0 {
             return None;

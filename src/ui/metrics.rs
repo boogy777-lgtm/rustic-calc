@@ -1,6 +1,6 @@
 //! Logical pixel tokens shared by every view.
 //!
-//! Values are scaled by the current DPI in [`crate::ui::Ui::s`]; keeping them
+//! Values are scaled by the current DPI in the rendering adapter; keeping them
 //! here prevents the same magic number from drifting between modules.
 
 // Fonts ---------------------------------------------------------------------
@@ -53,6 +53,7 @@ pub const PAD_DISPLAY: f32 = 8.0;
 pub const PAD_RESULT: f32 = 7.0;
 pub const PAD_BUTTON: f32 = 3.0;
 pub const GLOSS_H: f32 = 3.0;
+pub const EQUALS_PRESS_OFFSET: f32 = 1.0;
 
 // Display / history ---------------------------------------------------------
 pub const DISPLAY_H: f32 = 74.0;
@@ -64,6 +65,8 @@ pub const HISTORY_TOP: f32 = 30.0;
 pub const HISTORY_BOTTOM: f32 = 22.0;
 pub const HISTORY_FOOTER_H: f32 = 16.0;
 pub const HISTORY_VISIBLE: usize = 9;
+pub const HISTORY_POPUP_H: f32 =
+    HISTORY_TOP + HISTORY_LINE_STEP * HISTORY_VISIBLE as f32 + HISTORY_BOTTOM;
 
 // Calculator panels ---------------------------------------------------------
 pub const KEY_CELL_W: f32 = 51.0;
@@ -83,7 +86,16 @@ pub const COLUMN_GAP: f32 = GAP_BLOCK;
 pub const SCIENTIFIC_ROWS: usize = 5;
 pub const SCIENTIFIC_GRID_H: f32 =
     SCIENTIFIC_ROWS as f32 * KEY_CELL_H + (SCIENTIFIC_ROWS - 1) as f32 * KEY_GAP;
-pub const PROGRAMMER_BASE_W: f32 = 180.0;
+pub const BIT_GLYPH_INSET: f32 = 12.0;
+pub const BIT_CELL_H: f32 = 20.0;
+pub const BIT_ROW_GAP: f32 = 6.0;
+pub const BIT_EDGE_LABEL_W: f32 = 24.0;
+pub const BIT_EDGE_PAD: f32 = 4.0;
+pub const BIT_GROUP_GAP: f32 = 14.0;
+/// Scientific has two five-column grids. Programmer keeps the same width
+/// by stacking base and word-size selectors in the remaining two columns.
+pub const WIDE_CONTENT_W: f32 = KEYPAD_W * 2.0 + COLUMN_GAP;
+pub const PROGRAMMER_BASE_W: f32 = WIDE_CONTENT_W - COLUMN_GAP - KEYPAD_WIDE_W;
 pub const PROGRAMMER_BITS_H: f32 = 62.0;
 pub const COMPACT_CONTENT_H: f32 = MARGIN * 2.0 + DISPLAY_H + GAP + KEYPAD_H;
 pub const PROGRAMMER_CONTENT_H: f32 = COMPACT_CONTENT_H + GAP + PROGRAMMER_BITS_H;
@@ -91,6 +103,15 @@ pub const FORM_CONTENT_H: f32 =
     MARGIN * 2.0 + SIDEBAR_HISTORY_MIN_H + SIDEBAR_DISPLAY_H + GAP * 2.0 + KEYPAD_H;
 
 // Forms ---------------------------------------------------------------------
+pub const DATE_GAP_ROW: f32 = 18.0;
+pub const DATE_FIELD_W: f32 = 70.0;
+pub const DATE_FIELD_STEP: f32 = 82.0;
+pub const DATE_ERROR_H: f32 = 20.0;
+pub const SHEET_ROW_GAP: f32 = 8.0;
+pub const SHEET_LABEL_W: f32 = 240.0;
+pub const SHEET_FIELD_OFFSET: f32 = 260.0;
+pub const SHEET_RESULT_OFFSET: f32 = 144.0;
+pub const SHEET_ERROR_H: f32 = 22.0;
 pub const FIELD_H: f32 = 26.0;
 pub const FIELD_LABEL_H: f32 = 18.0;
 pub const RESULT_H: f32 = 41.0;
