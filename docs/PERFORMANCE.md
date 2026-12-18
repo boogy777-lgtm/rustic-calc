@@ -1,6 +1,6 @@
 # Allocation budgets
 
-The display/input paths share `rustic-calc-app` across Win32, Slint and GPUI.
+The display/input paths share `rustic-calc-app` across Win32, Slint, GPUI and Rune.
 Number formatting now writes, groups and localizes one owned buffer; ordinary
 ASCII parsing borrows the input. Programmer input appends in place and rolls
 back a rejected digit without cloning the previous entry.
@@ -53,5 +53,5 @@ These changes preserve editor ownership of caret/selection and raw drafts.
 
 The table does not claim an equivalent reduction in total application memory,
 startup time or frame latency. Windows rendering and packaging are verified by
-the three-edition CI job; physical multi-monitor and hardware OpenGL tests are
+the four-edition CI job. Physical multi-monitor and hardware OpenGL tests are
 separate from its software-rendered screenshots.

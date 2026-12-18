@@ -3,7 +3,7 @@
 [![Windows CI](https://github.com/boogy777-lgtm/rustic-calc/actions/workflows/ci.yml/badge.svg)](https://github.com/boogy777-lgtm/rustic-calc/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A Windows calculator written in Rust with Win32, Slint and GPUI editions.
+A Windows calculator written in Rust with Win32, Slint, GPUI and Rune editions.
 The original Win32 edition uses GDI and does not need a GPU UI framework.
 The app is MIT licensed and has a Russian and English UI.
 
@@ -11,17 +11,18 @@ The app is MIT licensed and has a Russian and English UI.
 
 ## Download
 
-Get the latest build from [Releases](https://github.com/boogy777-lgtm/rustic-calc/releases):
+Check [Releases](https://github.com/boogy777-lgtm/rustic-calc/releases) for published builds.
+The table lists the output names of the current source tree. The Rune edition is unreleased.
 
 | Edition | Portable | Per-user installer |
 | --- | --- | --- |
 | Win32 | `RusticCalc.exe` | `RusticCalc-Setup.exe` |
 | Slint | `RusticCalc-Slint.exe` | `RusticCalc-Slint-Setup.exe` |
 | GPUI | `RusticCalc-GPUI.exe` | `RusticCalc-GPUI-Setup.exe` |
+| Rune | `RusticCalc-Rune.exe` | `RusticCalc-Rune-Setup.exe` |
 
-`SHA256SUMS-Editions.txt` verifies all six EXEs. Older releases have a
-Win32-only `SHA256SUMS.txt`. Only the Win32 installer offers optional `calc`
-integration in CMD.
+`SHA256SUMS-Editions.txt` identifies the files in each bundle. Older Win32-only
+releases have a separate `SHA256SUMS.txt`.
 
 The binaries are currently **unsigned**: Windows SmartScreen may display a warning.
 Verify the download source and SHA-256. Do not disable security software globally.
@@ -48,7 +49,11 @@ engine independent, and discuss any dependency changes before implementation.
 - Mortgage, vehicle lease, MPG and L/100 km worksheets, including inverse targets.
 - DCS loop-resistor helper with E24 suggestion and power estimate.
 - System, light and dark themes; shared selection/focus styling.
-- Per-monitor DPI scaling, keyboard shortcuts and screenshot CLI.
+- Compact per-monitor scaling, keyboard shortcuts and screenshot CLI.
+  Above 100%, the interface grows by the cube root of the Windows scale.
+  At 150%, that gives 114.47% of the original width and height. The Rune
+  standard keypad window has a 307 × 424 design area, about 351 × 485
+  physical pixels at 150%, excluding the Windows frame.
 - Offline WGS84 → MSK: region/zone templates, editable PROJ parameters and
   custom definitions. 262 community templates cover 79 regions; other regional
   groups allow manual definitions. [Usage, sources and accuracy limits](docs/COORDINATES.md).
@@ -84,15 +89,28 @@ for compatibility with existing scripts. Release packaging renames that same
 binary to `RusticCalc.exe`; this is not a second application. Use
 `scripts/Build-Portable.ps1` before packaging to link the MSVC CRT statically.
 
-Only third-party runtime dependency: **`windows-sys 0.59`**. The Win32 binary
+The Win32 edition depends only on **`windows-sys 0.59`** externally. Its binary
 links the local, dependency-free `rustic-calc-app` crate for calculations,
 calculator sessions, and the common CLI. Release builds use a portable x86-64
 baseline, not `target-cpu=native`.
 
-Slint and GPUI are separate Windows frontend targets under `editions/`.
+Slint, GPUI and Rune are independent Windows x64 targets under `editions/`.
 Their dependencies are isolated from the standard Win32 build. See
-[edition packaging](docs/RELEASING.md#local-three-edition-bundle);
-all three editions are Windows x64 targets.
+[edition packaging](docs/RELEASING.md#local-four-edition-bundle).
+
+### Rune
+
+This edition uses [Anomaly's Rune](https://github.com/anomalyco/rune) for its
+window, graphics, grid, input fields and keyboard handling. Open the mode
+menu at the top left, use RU/EN to switch languages and open ••• for theme,
+digit grouping and calculator history. Screenshots use the same view tree
+through Rune's CPU rasterizer. The project pins Rust 1.99.1 to match the Rune
+workspace. Cargo 1.98.1 cannot load its inherited feature settings.
+
+```powershell
+cargo test --locked --manifest-path editions/rune/Cargo.toml
+cargo run --release --locked --manifest-path editions/rune/Cargo.toml -- --mode standard
+```
 
 The application is MIT; the embedded MSK catalogue retains Apache-2.0
 ([notices](NOTICE.md)). Community templates are not certified survey parameters.
@@ -101,9 +119,12 @@ are kept only for the current session; results use X=Northing, Y=Easting.
 
 ## CMD integration
 
-Use `scripts\setup-calc.cmd Install` from the source checkout, or opt into the
-installer's CMD task. The mapping is per-user, reversible, and never replaces
-System32 files. See [scripts/README.md](scripts/README.md) for limitations and removal.
+Select the optional CMD task in any edition's installer, then open a **new CMD**
+and type `calc` or `калькулятор`. Both names launch the last edition selected
+for the task. Uninstalling a different edition leaves those commands intact.
+The helper changes only the current user's CMD initialization. It leaves
+System32 and the persistent PATH unchanged. See [scripts/README.md](scripts/README.md)
+for command arguments, limitations and removal.
 
 ## Contributing and LLM-assisted work
 

@@ -751,8 +751,8 @@ mod menu_fit_tests {
 
     #[test]
     fn measured_labels_fit_compact_bar_at_supported_scales() {
-        for dpi in [96, 120, 144, 192] {
-            let scale = dpi as f32 / 96.0;
+        for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
+            let scale = crate::ui::DpiScale::new(dpi).factor();
             // Representative measured widths including a long Russian Help label.
             let labels: Vec<_> = [29, 55, 35, 38, 55]
                 .into_iter()

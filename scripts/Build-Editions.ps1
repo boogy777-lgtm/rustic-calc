@@ -20,7 +20,8 @@ if (Test-Path -LiteralPath $OutputDirectory) {
 $editions = @(
     @{ Name = 'Win32'; Manifest = 'Cargo.toml'; Bin = 'calc1' },
     @{ Name = 'Slint'; Manifest = 'editions\slint\Cargo.toml'; Bin = 'calc1' },
-    @{ Name = 'GPUI'; Manifest = 'editions\gpui\Cargo.toml'; Bin = 'RusticCalc-GPUI' }
+    @{ Name = 'GPUI'; Manifest = 'editions\gpui\Cargo.toml'; Bin = 'RusticCalc-GPUI' },
+    @{ Name = 'Rune'; Manifest = 'editions\rune\Cargo.toml'; Bin = 'RusticCalc-Rune' }
 )
 
 $stage = $OutputDirectory + '.staging-' + [guid]::NewGuid().ToString('N')
@@ -40,13 +41,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "$($edition.Name) tests failed." }
         & "$PSScriptRoot\Build-Portable.ps1" -ManifestPath $manifest -BinaryName $edition.Bin -TargetDirectory $editionTarget
         $exe = Join-Path $editionTarget "$target\release\$($edition.Bin).exe"
-        & "$PSScriptRoot\Smoke-Test.ps1" -BinaryPath $exe -OutputDirectory (Join-Path $stage "ui\$($edition.Name)") -IncludeSystemTheme
+        $screenshots = Join-Path $stage "ui\$($edition.Name)"
+        & "$PSScriptRoot\Smoke-Test.ps1" -BinaryPath $exe -OutputDirectory $screenshots -IncludeSystemTheme
+        if ($edition.Name -eq 'Slint') {
+            & "$PSScriptRoot\Test-SlintDpi.ps1" -BinaryPath $exe -OutputDirectory $screenshots
+        }
         & "$PSScriptRoot\Build-Release.ps1" -Edition $edition.Name -BinaryPath $exe -CompilerPath $CompilerPath -OutputDirectory $stage
     }
 
     & "$PSScriptRoot\Verify-EditionArtifacts.ps1" -Directory $stage
     [IO.Directory]::Move($stage, $OutputDirectory)
-    Write-Host "Three locally built editions: $OutputDirectory"
+    Write-Host "$($editions.Count) locally built editions: $OutputDirectory"
 } catch {
     Write-Warning "No complete bundle was staged. Available build evidence: $stage"
     throw

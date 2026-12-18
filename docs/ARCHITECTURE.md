@@ -4,7 +4,7 @@
 Win32: main -> app -> views -> rustic-calc-app
                      |   ui -> platform-safe resources
                      +------> platform (Win32 boundary)
-Slint / GPUI: frontend adapter -> rustic-calc-app
+Slint / GPUI / Rune: frontend adapter -> rustic-calc-app
 ```
 
 This is a source-level application architecture, not a stable binary plugin ABI.
@@ -38,11 +38,20 @@ The Win32 adapters use the shared calculator state without exporting
 owns widget identity, event delivery, focus and DPI. Different processes have
 independent sessions; sharing the library does not synchronize their state.
 
-Slint and GPUI keep their manifests and lockfiles separate so their dependency
+Slint, GPUI and Rune keep their manifests and lockfiles separate so their dependency
 graphs cannot alter a normal Win32 build or the dependency-free application
-crate. See [local edition packaging](RELEASING.md#local-three-edition-bundle).
+crate. See [local edition packaging](RELEASING.md#local-four-edition-bundle).
 Win32 handle types/notification constants in views are permitted compatibility
 types; unsafe API calls stay behind safe helpers.
+
+### Rune adapter
+
+`editions/rune` pins the Anomaly UI framework by Git revision. The view uses
+Rune elements, grid tracks, press handlers and `TextEdit`. A stable field ID
+links each editor to a session draft. The window key capture hook switches
+modes before field dispatch. Rune handles editing and clipboard shortcuts
+within fields. The screenshot path renders the calculator subtree in memory
+without reading the desktop. The same view serves interactive and headless tests.
 
 ## State and lifetime
 
@@ -57,8 +66,14 @@ deferred close/select messages rather than freeing a callback's own state.
 
 ## Units and layout
 
-Keep source sizes in logical DP. Use `DpiScale`, `Shared::s` or `Ui::s` once to
-produce physical rectangles. Do not clamp a valid scale to 100%. Grid partitions
+Keep source sizes in logical DP. For monitor scale `s = dpi / 96`,
+`src/ui/content_scale.rs` returns `s` through 100% and `cbrt(s)` above 100%.
+Win32 converts content rectangles once via `DpiScale`. During per-monitor moves
+it negotiates the outer size with `WM_GETDPISCALEDSIZE` using real frame DPI.
+Slint receives the adjusted content scale. GPUI rem sizes and Rune view zoom
+use the ratio of content scale to monitor scale because their hosts already
+apply the monitor scale. Window borders and OS metrics use the actual DPI.
+Grid partitions
 must consume all pixels and span keys must use shared edges. Native RECTs and
 font/scrollbar metrics are already physical; never multiply them again.
 

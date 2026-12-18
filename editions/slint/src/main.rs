@@ -1,8 +1,11 @@
 #![windows_subsystem = "windows"]
 
+#[path = "../../../src/ui/content_scale.rs"]
+mod content_scale;
 mod date;
 mod png;
 mod slint_app;
+mod viewport;
 
 slint::include_modules!();
 

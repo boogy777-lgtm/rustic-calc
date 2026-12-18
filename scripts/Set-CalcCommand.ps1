@@ -1,4 +1,4 @@
-[CmdletBinding(SupportsShouldProcess = $true)]
+﻿[CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Position = 0)]
     [ValidateSet('Install', 'Uninstall', 'Status')]
@@ -12,14 +12,20 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if (-not $CalculatorPath) { $CalculatorPath = Join-Path $PSScriptRoot '..\target\x86_64-pc-windows-msvc\release\calc1.exe' }
+if ((Split-Path -Leaf $PSScriptRoot) -eq 'tools') {
+    if (-not $CalculatorPath) { $CalculatorPath = Join-Path $PSScriptRoot '..\RusticCalc.exe' }
+    if (-not $ExpectedSourcePath) { $ExpectedSourcePath = $CalculatorPath }
+} elseif (-not $CalculatorPath) {
+    $CalculatorPath = Join-Path $PSScriptRoot '..\target\x86_64-pc-windows-msvc\release\calc1.exe'
+}
 if (-not $InstallDirectory) { $InstallDirectory = Join-Path $env:LOCALAPPDATA 'Calc1\Command' }
 $owner = 'Calc1.CmdIntegration.v1'
 $InstallDirectory = [IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\')
 $statePath = Join-Path $InstallDirectory 'install-state.json'
 $initPath = Join-Path $InstallDirectory 'cmd-init.cmd'
 $hook = 'if exist "' + $initPath + '" call "' + $initPath + '"'
-$ownedNames = @('calc1.exe', 'calc.cmd', 'cmd-init.cmd')
+$launchers = @('calc.cmd', 'калькулятор.cmd')
+$ownedNames = @('calc1.exe', 'cmd-init.cmd') + $launchers
 $utf8 = New-Object Text.UTF8Encoding($false)
 
 function Get-Profile {
@@ -69,6 +75,9 @@ function Get-TextHash([string] $text) {
 function Get-KnownHashes($state, [string] $name) {
     if ($null -eq $state) { return @() }
     $property = $state.KnownFileHashes.PSObject.Properties[$name]
+    # Older v1 installs owned only calc.cmd. Never claim an existing Russian
+    # launcher on upgrade or remove it when uninstalling an older installation.
+    if ($null -eq $property -and $name -eq 'калькулятор.cmd') { return @() }
     if ($null -eq $property) { throw "Missing ownership record for $name." }
     return @($property.Value)
 }
@@ -89,6 +98,19 @@ function Remove-Hook([string] $value) {
     throw 'AutoRun was edited and its Calc1 hook cannot be safely detached. Leave files in place and inspect AutoRun manually.'
 }
 
+function Get-DetachedProfile($profile, $state) {
+    if ($profile.Kind -eq $state.InstalledProfile.Kind -and $profile.Value -ceq $state.InstalledProfile.Value) {
+        return $state.PreviousProfile
+    }
+    # Keep user edits on uninstall, reinstall and edition switches alike.
+    $remaining = Remove-Hook $profile.Value
+    return [pscustomobject]@{
+        Exists = $remaining.Length -gt 0 -or [bool]$state.PreviousProfile.Exists
+        Kind = $profile.Kind
+        Value = $remaining
+    }
+}
+
 try {
     $state = Get-State
     $profile = Get-Profile
@@ -97,7 +119,9 @@ try {
         [pscustomobject]@{
             Registered = $registered
             LauncherExists = [IO.File]::Exists((Join-Path $InstallDirectory 'calc.cmd'))
+            RussianLauncherExists = [IO.File]::Exists((Join-Path $InstallDirectory 'калькулятор.cmd'))
             CalculatorExists = [IO.File]::Exists((Join-Path $InstallDirectory 'calc1.exe'))
+            SourceExecutable = if ($null -ne $state -and $null -ne $state.PSObject.Properties['SourceExecutable']) { $state.SourceExecutable }
             InstallDirectory = $InstallDirectory
             Profile = 'HKCU\' + $RegistrySubKey + '\AutoRun'
             BackupExists = $null -ne $state
@@ -119,16 +143,7 @@ try {
             }
         }
         if (-not $PSCmdlet.ShouldProcess($InstallDirectory, 'Detach Calc1 CMD hook and remove unchanged installer-owned files')) { return }
-        if ($registered) {
-            if ($profile.Kind -eq $state.InstalledProfile.Kind -and $profile.Value -ceq $state.InstalledProfile.Value) {
-                Set-Profile $state.PreviousProfile
-            } else {
-                # Preserve commands added/edited by the user after installation.
-                $remaining = Remove-Hook $profile.Value
-                $exists = $remaining.Length -gt 0 -or [bool]$state.PreviousProfile.Exists
-                Set-Profile ([pscustomobject]@{ Exists = $exists; Kind = $profile.Kind; Value = $remaining })
-            }
-        }
+        if ($registered) { Set-Profile (Get-DetachedProfile $profile $state) }
         $retained = $false
         foreach ($name in $ownedNames) {
             $path = Join-Path $InstallDirectory $name
@@ -152,7 +167,7 @@ try {
     $CalculatorPath = [IO.Path]::GetFullPath($CalculatorPath)
     if (-not [IO.File]::Exists($CalculatorPath)) { throw "Calculator not found: $CalculatorPath" }
     if ($CalculatorPath -eq (Join-Path $InstallDirectory 'calc1.exe')) { throw 'Use the project executable as the source, not the managed installed copy.' }
-    if ($InstallDirectory -match '[%!^"\r\n]') { throw 'The install path contains characters unsupported by CMD AutoRun (% ! ^ or quotes). Choose a simple -InstallDirectory.' }
+    if ($InstallDirectory -match '[%!^";\r\n]') { throw 'The install path contains characters unsupported by CMD AutoRun (% ! ^ ; or quotes). Choose a simple -InstallDirectory.' }
     if ($profile.Exists -and $profile.Kind -notin @('String', 'ExpandString')) { throw 'AutoRun is not a string. Nothing was changed.' }
     if ($null -eq $state -and $registered) { throw 'An existing Calc1 hook has no backup metadata. Nothing was overwritten.' }
     foreach ($name in $ownedNames) {
@@ -179,8 +194,7 @@ try {
         '@start "" "%~dp0calc1.exe" %*',
         '@exit /b %errorlevel%', ''
     ) -join "`r`n"
-    $previous = $profile
-    if ($registered) { $previous = $state.PreviousProfile }
+    $previous = if ($registered) { Get-DetachedProfile $profile $state } else { $profile }
     $installed = $profile.Value
     if (-not $registered) {
         if ($installed.Length -gt 0) { $installed += ' & ' }
@@ -188,7 +202,8 @@ try {
     }
     $kind = 'String'
     if ($profile.Exists) { $kind = $profile.Kind }
-    $newHashes = @{ 'calc1.exe' = (Get-Hash $CalculatorPath); 'calc.cmd' = (Get-TextHash $launcher); 'cmd-init.cmd' = (Get-TextHash $init) }
+    $newHashes = @{ 'calc1.exe' = (Get-Hash $CalculatorPath); 'cmd-init.cmd' = (Get-TextHash $init) }
+    foreach ($name in $launchers) { $newHashes[$name] = Get-TextHash $launcher }
     $known = [ordered]@{}
     foreach ($name in $ownedNames) { $known[$name] = @(@(Get-KnownHashes $state $name) + $newHashes[$name] | Select-Object -Unique) }
     $newState = [ordered]@{
@@ -198,22 +213,33 @@ try {
         InstalledProfile = [pscustomobject]@{ Exists = $true; Kind = $kind; Value = $installed }
         KnownFileHashes = $known
     }
-    if (-not $PSCmdlet.ShouldProcess($InstallDirectory, 'Install user-local calc launcher and append its CMD AutoRun hook')) { return }
+    if (-not $PSCmdlet.ShouldProcess($InstallDirectory, 'Install user-local calc and калькулятор launchers and append their CMD AutoRun hook')) { return }
     [IO.Directory]::CreateDirectory($InstallDirectory) | Out-Null
     # Recovery/ownership state is saved first, even if a later copy is interrupted.
+    # A running calculator can block replacement. Keep the old edition as
+    # owner until the new executable and both launchers have been verified.
+    if ($null -ne $state -and $null -ne $state.PSObject.Properties['SourceExecutable']) {
+        $newState.SourceExecutable = $state.SourceExecutable
+    }
     [IO.File]::WriteAllText($statePath, ($newState | ConvertTo-Json -Depth 8), $utf8)
     $exePath = Join-Path $InstallDirectory 'calc1.exe'
     if (-not [IO.File]::Exists($exePath) -or (Get-Hash $exePath) -ne $newHashes['calc1.exe']) {
         Copy-Item -LiteralPath $CalculatorPath -Destination $exePath -Force
     }
-    [IO.File]::WriteAllText((Join-Path $InstallDirectory 'calc.cmd'), $launcher, $utf8)
+    foreach ($name in $launchers) {
+        [IO.File]::WriteAllText((Join-Path $InstallDirectory $name), $launcher, $utf8)
+    }
     [IO.File]::WriteAllText($initPath, $init, $utf8)
     foreach ($name in $ownedNames) {
         if ((Get-Hash (Join-Path $InstallDirectory $name)) -ne $newHashes[$name]) { throw "Installed file verification failed: $name" }
     }
     Set-Profile $newState.InstalledProfile
+    if ($newState.SourceExecutable -ne $CalculatorPath) {
+        $newState.SourceExecutable = $CalculatorPath
+        [IO.File]::WriteAllText($statePath, ($newState | ConvertTo-Json -Depth 8), $utf8)
+    }
     Write-Host "Installed: $InstallDirectory"
-    Write-Host 'Open a new CMD and run: calc'
+    Write-Host 'Open a new CMD and run calc or калькулятор.'
     Write-Host 'System calc.exe, WindowsApps aliases and the persistent PATH were not modified.'
 } catch {
     Write-Error $_

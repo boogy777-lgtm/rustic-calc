@@ -1,4 +1,4 @@
-#ifndef AppVersion
+﻿#ifndef AppVersion
   #error AppVersion must come from Cargo.toml via Build-Release.ps1
 #endif
 #ifndef AppEdition
@@ -29,8 +29,13 @@
   #define EditionAppName "Rustic Calc (GPUI)"
   #define EditionDirectoryName "Rustic Calc GPUI"
   #define EditionInstallerName "RusticCalc-GPUI-Setup"
+#elif AppEdition == "Rune"
+  #define EditionAppId "{{CEC8AADF-5DC9-44F1-A5EC-E649C5433566}"
+  #define EditionAppName "Rustic Calc (Rune)"
+  #define EditionDirectoryName "Rustic Calc Rune"
+  #define EditionInstallerName "RusticCalc-Rune-Setup"
 #else
-  #error AppEdition must be Win32, Slint, or GPUI
+  #error AppEdition must be Win32, Slint, GPUI, or Rune
 #endif
 
 [Setup]
@@ -64,11 +69,15 @@ DisableProgramGroupPage=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
+[CustomMessages]
+english.CmdAlias=Use this edition for calc and калькулятор in new CMD windows (current user only)
+russian.CmdAlias=Открывать эту версию по командам calc и калькулятор в новых окнах CMD (только для текущего пользователя)
+english.CmdAliasFailed=Rustic Calc was installed, but CMD integration failed. Run tools\Set-CalcCommand.ps1 manually to inspect the error.
+russian.CmdAliasFailed=Rustic Calc установлен, но настроить команды CMD не удалось. Запустите tools\Set-CalcCommand.ps1 вручную для диагностики.
+
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
-#if AppEdition == "Win32"
-Name: "cmdalias"; Description: "Use calc in CMD (current user, reversible)"; Flags: unchecked
-#endif
+Name: "cmdalias"; Description: "{cm:CmdAlias}"; Flags: unchecked
 
 [Files]
 Source: "{#AppSourceExe}"; DestDir: "{app}"; DestName: "RusticCalc.exe"; Flags: ignoreversion
@@ -76,11 +85,9 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 Source: "..\NOTICE.md"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignoreversion
 Source: "..\third_party\geo-ts-msk-LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "geo-ts-msk-LICENSE.txt"; Flags: ignoreversion
 Source: "{#AppNoticeBundlePath}"; DestDir: "{app}\licenses"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
-#if AppEdition == "Win32"
 Source: "..\scripts\Set-CalcCommand.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\scripts\setup-calc.cmd"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\scripts\README.md"; DestDir: "{app}\tools"; Flags: ignoreversion
-#endif
 
 [Icons]
 Name: "{group}\{#EditionAppName}"; Filename: "{app}\RusticCalc.exe"
@@ -89,7 +96,6 @@ Name: "{autodesktop}\{#EditionAppName}"; Filename: "{app}\RusticCalc.exe"; Tasks
 [Run]
 Filename: "{app}\RusticCalc.exe"; Description: "Launch {#EditionAppName}"; Flags: nowait postinstall skipifsilent
 
-#if AppEdition == "Win32"
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\Set-CalcCommand.ps1"" Uninstall -ExpectedSourcePath ""{app}\RusticCalc.exe"""; Check: OwnsCmdAlias; RunOnceId: "RusticCalcCmdAlias"; Flags: runhidden
 
@@ -105,7 +111,7 @@ begin
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
       RegWriteStringValue(HKCU, 'Software\RusticCalc\Installer', 'CmdAliasSource', ExpandConstant('{app}\RusticCalc.exe'))
     else
-      MsgBox('Rustic Calc was installed, but CMD integration failed. Run tools\Set-CalcCommand.ps1 manually to inspect the error.', mbError, MB_OK);
+      SuppressibleMsgBox(CustomMessage('CmdAliasFailed'), mbError, MB_OK, IDOK);
   end;
 end;
 
@@ -123,4 +129,3 @@ begin
     RegDeleteKeyIfEmpty(HKCU, 'Software\RusticCalc\Installer');
   end;
 end;
-#endif

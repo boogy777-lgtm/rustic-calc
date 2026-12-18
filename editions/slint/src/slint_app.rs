@@ -1083,6 +1083,7 @@ impl AppState {
             Vec::new()
         });
 
+        ui.set_compact(self.mode == Mode::Standard && !self.show_about);
         ui.set_mode_options(string_model(
             MODES
                 .iter()
@@ -1163,6 +1164,7 @@ impl AppState {
 
 pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
+    crate::viewport::install(&ui);
     let state = Rc::new(RefCell::new(AppState::new(&options)));
     {
         let mut state = state.borrow_mut();

@@ -1,6 +1,8 @@
+mod appearance;
 mod controls;
 mod menu;
 mod text;
+pub use appearance::system_prefers_dark;
 pub use controls::{install_combo_paint, install_edit_paint, set_control_palette};
 pub(crate) use text::with_utf16;
 pub mod png;
@@ -20,7 +22,6 @@ use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::*;
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Controls::{
     GetComboBoxInfo, SetWindowTheme, COMBOBOXINFO, DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETREADONLY,
@@ -166,26 +167,6 @@ pub fn delete_brush(brush: HBRUSH) {
             DeleteObject(brush as HGDIOBJ);
         }
     }
-}
-
-/// Windows "app mode" light/dark preference.
-pub fn system_prefers_dark() -> bool {
-    let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let value = wide("AppsUseLightTheme");
-    let mut data: u32 = 1;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            value.as_ptr(),
-            RRF_RT_REG_DWORD,
-            std::ptr::null_mut(),
-            &mut data as *mut u32 as *mut c_void,
-            &mut size,
-        )
-    };
-    status == 0 && data == 0
 }
 
 /// Applies the immersive dark title bar when available.
@@ -437,6 +418,68 @@ pub fn set_client_size(hwnd: HWND, width: i32, height: i32, dpi: u32) {
             frame.bottom - frame.top,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
+    }
+}
+
+/// Negotiate per-monitor moves before Windows supplies WM_DPICHANGED's RECT.
+/// Only the client uses the compact scale. The frame uses actual monitor DPI.
+fn pending_window_size(pending: SIZE, old_dpi: u32, new_dpi: u32) -> Option<SIZE> {
+    use crate::ui::DpiScale;
+
+    fn frame_size(dpi: u32) -> Option<SIZE> {
+        let mut frame = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: this is a local, writable RECT with the main window's style.
+        let ok = unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
+        (ok != 0).then_some(SIZE {
+            cx: frame.right - frame.left,
+            cy: frame.bottom - frame.top,
+        })
+    }
+
+    let old = DpiScale::new(old_dpi);
+    let new = DpiScale::new(new_dpi);
+    let from = frame_size(old.dpi())?;
+    let to = frame_size(new.dpi())?;
+    if pending.cx <= from.cx || pending.cy <= from.cy {
+        return None;
+    }
+    // Preserve user resizing. Recover whole design units before scaling so
+    // repeated moves between high-DPI monitors cannot accumulate pixel drift.
+    let resize = |client_px: i32| new.px((client_px as f32 / old.factor()).round());
+    Some(SIZE {
+        cx: resize(pending.cx - from.cx) + to.cx,
+        cy: resize(pending.cy - from.cy) + to.cy,
+    })
+}
+
+#[test]
+fn dpi_negotiation_preserves_client_size_and_native_chrome() {
+    fn window_size(dpi: u32) -> SIZE {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: scale(417, dpi),
+            bottom: scale(531, dpi),
+        };
+        let ok = unsafe { AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
+        assert_ne!(ok, 0);
+        SIZE {
+            cx: rect.right - rect.left,
+            cy: rect.bottom - rect.top,
+        }
+    }
+    let mut previous = 96;
+    let mut size = window_size(previous);
+    for dpi in [144, 192, 96, 120, 168, 240, 288, 384, 96] {
+        size = pending_window_size(size, previous, dpi).unwrap();
+        let expected = window_size(dpi);
+        assert_eq!((size.cx, size.cy), (expected.cx, expected.cy));
+        previous = dpi;
     }
 }
 
@@ -874,6 +917,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         && matches!(((wparam >> 16) & 0xffff) as u32, EN_CHANGE | EN_UPDATE)
         && SETTING_CONTROL_TEXT.with(std::cell::Cell::get)
     {
+        return 0;
+    }
+    if msg == WM_GETDPISCALEDSIZE {
+        if lparam == 0 || unsafe { IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 } {
+            return 0;
+        }
+        // SAFETY: Per-monitor v2 supplies a writable pending outer SIZE for
+        // this call. No App borrow is needed to negotiate its replacement.
+        let pending = unsafe { &mut *(lparam as *mut SIZE) };
+        let old_dpi = unsafe { GetDpiForWindow(hwnd) };
+        if let Some(size) = pending_window_size(*pending, old_dpi, wparam as u32) {
+            *pending = size;
+            return 1;
+        }
         return 0;
     }
     // Default-only messages (notably activation sent during popup creation and

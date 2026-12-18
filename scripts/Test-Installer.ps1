@@ -41,7 +41,8 @@ $editions = if ($EditionsDirectory) {
     @(
         @{ Name = 'Win32'; Base = 'RusticCalc'; Id = '{2C85D442-432B-42CD-987B-1738EAE56F13}' },
         @{ Name = 'Slint'; Base = 'RusticCalc-Slint'; Id = '{A3CD8BF1-B96F-4FDB-9C1B-EFC1D55D8260}' },
-        @{ Name = 'GPUI'; Base = 'RusticCalc-GPUI'; Id = '{8C701C5E-58BC-4E19-9A16-B8A04FF4B610}' }
+        @{ Name = 'GPUI'; Base = 'RusticCalc-GPUI'; Id = '{8C701C5E-58BC-4E19-9A16-B8A04FF4B610}' },
+        @{ Name = 'Rune'; Base = 'RusticCalc-Rune'; Id = '{CEC8AADF-5DC9-44F1-A5EC-E649C5433566}' }
     ) | ForEach-Object {
         $_.Installer = Join-Path $EditionsDirectory "$($_.Base)-Setup.exe"
         $_.Portable = Join-Path $EditionsDirectory "$($_.Base).exe"
@@ -69,6 +70,12 @@ function Assert-Payload($edition) {
     }
     if (-not (Test-Path -LiteralPath $edition.RegistryKey)) {
         throw "$($edition.Name) did not register its own per-user uninstall entry."
+    }
+    foreach ($tool in @('Set-CalcCommand.ps1', 'setup-calc.cmd')) {
+        $path = Join-Path (Split-Path -Parent $edition.Installed) "tools\$tool"
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "$($edition.Name) is missing the optional CMD helper $tool."
+        }
     }
 }
 

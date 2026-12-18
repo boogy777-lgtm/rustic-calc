@@ -136,10 +136,15 @@ component BitCell inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Rustic Calc";
-    preferred-width: 760px;
-    preferred-height: 760px;
-    min-width: 500px;
-    min-height: 560px;
+    in property <bool> compact;
+    out property <length> client-width: compact ? 400px : 760px;
+    out property <length> client-height: compact ? 532px : 760px;
+    out property <length> client-min-width: compact ? 360px : 500px;
+    out property <length> client-min-height: compact ? 510px : 560px;
+    preferred-width: client-width;
+    preferred-height: client-height;
+    min-width: client-min-width;
+    min-height: client-min-height;
 
     in property <[string]> mode-options;
     in-out property <int> mode-index;
@@ -200,8 +205,8 @@ export component AppWindow inherits Window {
         height: parent.height;
 
         VerticalLayout {
-            padding: 14px;
-            spacing: 10px;
+            padding: root.compact ? 10px : 14px;
+            spacing: root.compact ? 6px : 10px;
 
             HorizontalLayout {
                 spacing: 6px;
@@ -212,6 +217,14 @@ export component AppWindow inherits Window {
                     min-width: 0px;
                     selected => { root.request-mode(self.current-index); }
                 }
+                Button {
+                    text: root.about-button-label;
+                    clicked => { root.request-about(true); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
                 ComboBox {
                     model: root.language-options;
                     current-index: root.language-index;
@@ -225,10 +238,6 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     min-width: 0px;
                     selected => { root.request-theme(self.current-index); }
-                }
-                Button {
-                    text: root.about-button-label;
-                    clicked => { root.request-about(true); }
                 }
             }
 
@@ -249,7 +258,7 @@ export component AppWindow inherits Window {
             if root.show-history && !root.show-about && root.history-text != "": TextEdit {
                 text: root.history-text;
                 read-only: true;
-                height: 86px;
+                height: root.compact ? 64px : 86px;
             }
 
             if root.show-about: VerticalLayout {
@@ -309,7 +318,7 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 spacing: 10px;
 
-                Text {
+                if !root.compact: Text {
                     text: root.section-title;
                     color: root.foreground;
                     font-size: 19px;
@@ -317,7 +326,7 @@ export component AppWindow inherits Window {
                 }
 
                 if root.display != "" || root.expression != "": Rectangle {
-                    height: 82px;
+                    height: root.compact ? 72px : 82px;
                     background: root.panel-background;
                     border-color: root.panel-border;
                     border-width: 1px;

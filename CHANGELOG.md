@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Added a fourth Windows edition with Anomaly Rune, shared calculator
+  sessions, native Rune text editors, headless screenshots and an installer.
+- Reduced high-DPI growth in all editions and compacted the standard layouts
+  in GPUI and Slint. At 150%, content scales to approximately 114.5%.
+- All four installers offer per-user `calc` and `калькулятор` commands in CMD.
+  The selected edition owns both aliases, including upgrades from `calc` alone.
+
 ## 0.5.0
 
 - Three separate Windows x64 editions: Win32, Slint and GPUI, each with a

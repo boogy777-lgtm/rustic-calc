@@ -39,11 +39,67 @@ use text_input::{InputEdit, TextEditState};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
+#[path = "../../../src/ui/content_scale.rs"]
+mod content_scale;
+#[allow(dead_code)]
+#[path = "../../../src/ui/metrics.rs"]
+mod metrics;
 mod text_input;
 mod windows_capture;
 
-const WINDOW_WIDTH: f32 = 820.0;
-const WINDOW_HEIGHT: f32 = 930.0;
+// GPUI applies the monitor scale to logical pixels. Express layout, key
+// targets and text in rem so the same correction reaches all three.
+const BASE_REM: f32 = 16.0;
+const OUTER_PAD: f32 = metrics::GAP_SECTION;
+const DISPLAY_PAD_X: f32 = 14.0;
+
+fn dp(value: f32) -> gpui::Rems {
+    gpui::rems(value / BASE_REM)
+}
+
+fn preferred_size(mode: Mode, monitor: f32) -> gpui::Size<Pixels> {
+    let (width, height) = match mode {
+        Mode::Standard => (360.0, 480.0),
+        Mode::Statistics => (396.0, 520.0),
+        Mode::Scientific => (460.0, 700.0),
+        Mode::Programmer => (720.0, 728.0),
+        _ => (820.0, 780.0),
+    };
+    let zoom = content_scale::logical_scale(monitor);
+    size(px(width * zoom), px(height * zoom))
+}
+
+fn compact_mode(mode: Mode) -> bool {
+    matches!(
+        mode,
+        Mode::Standard | Mode::Scientific | Mode::Statistics | Mode::Programmer
+    )
+}
+
+fn track_dpi(window: &mut Window, cx: &mut Context<GpuiCalc>) {
+    let mut zoom = content_scale::logical_scale(window.scale_factor());
+    window.set_rem_size(px(BASE_REM * zoom));
+    // Keep a user-resized client in design units. Ordinary resizes must not
+    // snap the window back to the mode's initial size.
+    let mut client = window.viewport_size().map(|n| (n / px(zoom)).round());
+    cx.observe_window_bounds(window, move |_, window, _| {
+        let next = content_scale::logical_scale(window.scale_factor());
+        let resizable = !window.is_maximized() && !window.is_fullscreen();
+        if next != zoom {
+            zoom = next;
+            window.set_rem_size(px(BASE_REM * zoom));
+            if resizable {
+                window.resize(client.map(|n| px(n * zoom)));
+            }
+        } else if resizable {
+            let viewport = window.viewport_size();
+            if viewport.width > px(0.) && viewport.height > px(0.) {
+                client = viewport.map(|n| (n / px(zoom)).round());
+            }
+        }
+    })
+    .detach();
+}
 
 struct Selection {
     range: Range<usize>,
@@ -129,6 +185,7 @@ struct GpuiCalc {
     input_layout: Rc<RefCell<InputLayout>>,
     selecting_input: Option<InputTarget>,
     show_coordinate_help: bool,
+    show_menu: bool,
 }
 
 impl GpuiCalc {
@@ -158,10 +215,20 @@ impl GpuiCalc {
             input_layout: Rc::new(RefCell::new(InputLayout::default())),
             selecting_input: None,
             show_coordinate_help: false,
+            show_menu: false,
         }
     }
 
-    fn set_mode(&mut self, mode: Mode) {
+    fn set_mode(&mut self, mode: Mode, window: &mut Window) {
+        self.show_menu = false;
+        let monitor = window.scale_factor();
+        let target = preferred_size(mode, monitor);
+        if target != preferred_size(self.mode, monitor)
+            && !window.is_maximized()
+            && !window.is_fullscreen()
+        {
+            window.resize(target);
+        }
         if let Some(target) = self.focused_input {
             self.marked_ranges[input_index(target)] = None;
         }
@@ -381,15 +448,21 @@ impl GpuiCalc {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.show_menu && key.key == "escape" {
+            self.show_menu = false;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if key.modifiers.control {
             if key.key.eq_ignore_ascii_case("q") {
                 cx.quit();
                 return;
             }
             if let Some(mode) = mode_for_keystroke(&key.key) {
-                self.set_mode(mode);
+                self.set_mode(mode, window);
                 cx.notify();
                 cx.stop_propagation();
                 return;
@@ -476,6 +549,7 @@ impl GpuiCalc {
                 .and_then(|ch| action_for_char(self.mode, ch)),
         };
         if let Some(action) = action {
+            self.show_menu = false;
             self.apply(action);
             cx.notify();
             cx.stop_propagation();
@@ -755,11 +829,11 @@ impl GpuiCalc {
             } else {
                 1
             })
-            .gap(px(10.))
+            .gap(dp(10.))
             .children(children);
         let mode_buttons = div()
             .flex()
-            .gap(px(8.))
+            .gap(dp(8.))
             .child(toggle_button(
                 t.date_diff_mode,
                 self.date.mode() == DateMode::Difference,
@@ -790,13 +864,13 @@ impl GpuiCalc {
                     },
                 ),
             ));
-        let mut content = div().flex().flex_col().gap(px(14.)).child(mode_buttons);
+        let mut content = div().flex().flex_col().gap(dp(14.)).child(mode_buttons);
 
         if self.date.mode() == DateMode::Shift {
             content = content.child(
                 div()
                     .flex()
-                    .gap(px(8.))
+                    .gap(dp(8.))
                     .child(toggle_button(
                         t.add,
                         self.date.operation() == DateOperation::Add,
@@ -868,7 +942,7 @@ impl GpuiCalc {
             };
             content = content.child(
                 div()
-                    .p(px(12.))
+                    .p(dp(12.))
                     .rounded_md()
                     .bg(panel)
                     .text_color(ink)
@@ -880,9 +954,9 @@ impl GpuiCalc {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(dp(12.))
             .bg(bg)
-            .child(div().text_size(px(20.)).text_color(ink).child(t.date_title))
+            .child(div().text_size(dp(20.)).text_color(ink).child(t.date_title))
             .child(div().text_color(muted).child(match self.lang {
                 Lang::Ru => "Tab / Shift+Tab · Enter: вычислить · Ctrl+1…0: режимы",
                 Lang::En => "Tab / Shift+Tab · Enter: calculate · Ctrl+1…0: modes",
@@ -917,7 +991,7 @@ impl GpuiCalc {
                 )
             })
             .collect::<Vec<_>>();
-        let category_row = div().flex().flex_wrap().gap(px(5.)).children(categories);
+        let category_row = div().flex().flex_wrap().gap(dp(5.)).children(categories);
         let category = self.units.category();
         let units = &category.units;
         let from_index = self.units.from_index().get();
@@ -949,7 +1023,7 @@ impl GpuiCalc {
         let mut content = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(dp(12.))
             .child(div().text_color(muted).child(t.unit_title))
             .child(category_row)
             .child(from_picker)
@@ -973,7 +1047,7 @@ impl GpuiCalc {
         };
         content = content.child(
             div()
-                .p(px(10.))
+                .p(dp(10.))
                 .rounded_md()
                 .bg(panel)
                 .text_color(ink)
@@ -1025,7 +1099,7 @@ impl GpuiCalc {
                 ))
                 .child(
                     div()
-                        .p(px(10.))
+                        .p(dp(10.))
                         .rounded_md()
                         .bg(panel)
                         .text_color(ink)
@@ -1037,7 +1111,7 @@ impl GpuiCalc {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(dp(12.))
             .bg(bg)
             .child(div().text_color(muted).child(match self.lang {
                 Lang::Ru => "Tab / Shift+Tab · Ctrl+5 / Ctrl+U: преобразование единиц",
@@ -1095,16 +1169,16 @@ impl GpuiCalc {
         let mut content = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(dp(12.))
             .child(div().text_color(muted).child(t.worksheet_title))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(5.))
+                    .gap(dp(5.))
                     .children(target_options),
             )
-            .child(div().grid().grid_cols(2).gap(px(10.)).children(fields))
+            .child(div().grid().grid_cols(2).gap(dp(10.)).children(fields))
             .child(action_button(
                 t.calculate,
                 true,
@@ -1133,7 +1207,7 @@ impl GpuiCalc {
                 };
                 content = content.child(
                     div()
-                        .p(px(10.))
+                        .p(dp(10.))
                         .rounded_md()
                         .bg(panel)
                         .text_color(ink)
@@ -1145,7 +1219,7 @@ impl GpuiCalc {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(dp(12.))
             .bg(bg)
             .child(div().text_color(muted).child(match self.lang {
                 Lang::Ru => "Tab / Shift+Tab · Enter: вычислить · Ctrl+7…0: таблицы",
@@ -1173,7 +1247,7 @@ impl GpuiCalc {
         let region_picker = div()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(dp(8.))
             .child(toggle_button(
                 "‹",
                 false,
@@ -1227,7 +1301,7 @@ impl GpuiCalc {
         let template_picker = div()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(dp(8.))
             .child(toggle_button(
                 "‹",
                 false,
@@ -1274,7 +1348,7 @@ impl GpuiCalc {
         let mut content = div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(dp(10.))
             .child(div().text_color(muted).child(ct.region))
             .child(region_picker)
             .child(div().text_color(muted).child(ct.template))
@@ -1297,7 +1371,7 @@ impl GpuiCalc {
                 div()
                     .grid()
                     .grid_cols(2)
-                    .gap(px(10.))
+                    .gap(dp(10.))
                     .child(self.render_input(
                         InputTarget::Coordinate(CoordinateInputField::Latitude),
                         ct.latitude,
@@ -1382,7 +1456,7 @@ impl GpuiCalc {
             };
             content = content.child(
                 div()
-                    .p(px(10.))
+                    .p(dp(10.))
                     .rounded_md()
                     .bg(panel)
                     .text_color(ink)
@@ -1393,7 +1467,7 @@ impl GpuiCalc {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(dp(12.))
             .bg(bg)
             .child(div().text_color(muted).child(match self.lang {
                 Lang::Ru => "Tab / Shift+Tab · Enter: вычислить · Ctrl+G: координаты",
@@ -1411,13 +1485,13 @@ impl GpuiCalc {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(dp(10.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(20.)).text_color(ink).child(ct.title))
+                    .child(div().text_size(dp(20.)).text_color(ink).child(ct.title))
                     .child(toggle_button(
                         ct.back,
                         true,
@@ -1439,14 +1513,14 @@ impl GpuiCalc {
                     .flex_grow()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .p(px(12.))
+                    .p(dp(12.))
                     .rounded_md()
                     .border_1()
                     .border_color(border)
                     .bg(panel)
                     .text_color(ink)
-                    .text_size(px(12.))
-                    .line_height(px(17.))
+                    .text_size(dp(12.))
+                    .line_height(dp(17.))
                     .child(help),
             )
             .into_any()
@@ -1460,7 +1534,12 @@ impl GpuiCalc {
         }
     }
 
-    fn render_calculator(&self, dark: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_calculator(
+        &self,
+        dark: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         match self.mode {
             Mode::UnitConversion => return self.render_unit(dark, cx),
             Mode::Worksheet(_) => return self.render_worksheet(dark, cx),
@@ -1486,11 +1565,22 @@ impl GpuiCalc {
             _ => unreachable!(),
         };
 
+        // Fit long results to the actual font and viewport, including the
+        // physical border. Never elide the low digits of the result.
+        let rem = window.rem_size();
+        let inset = dp(OUTER_PAD + DISPLAY_PAD_X).to_pixels(rem) + px(1.);
+        let available = (window.viewport_size().width - inset * 2.).max(px(1.));
+        let base = dp(34.).to_pixels(rem);
+        let run = window.text_style().to_run(display.len());
+        let measured = window
+            .text_system()
+            .layout_line(&display, base, &[run], None);
+        let display_font = base * (available / measured.width.max(available));
         let mut content = div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(dp(10.))
             .bg(bg)
             .child(
                 div()
@@ -1498,8 +1588,9 @@ impl GpuiCalc {
                     .flex_col()
                     .items_end()
                     .justify_center()
-                    .h(px(104.))
-                    .px(px(14.))
+                    .h(dp(84.))
+                    .flex_shrink_0()
+                    .px(dp(DISPLAY_PAD_X))
                     .rounded_md()
                     .bg(panel)
                     .border_1()
@@ -1509,7 +1600,8 @@ impl GpuiCalc {
                             .w_full()
                             .text_right()
                             .text_color(muted)
-                            .text_size(px(16.))
+                            .text_size(dp(14.))
+                            .truncate()
                             .child(expression),
                     )
                     .child(
@@ -1517,7 +1609,8 @@ impl GpuiCalc {
                             .w_full()
                             .text_right()
                             .text_color(ink)
-                            .text_size(px(34.))
+                            .text_size(display_font)
+                            .whitespace_nowrap()
                             .child(display),
                     ),
             );
@@ -1570,8 +1663,12 @@ impl GpuiCalc {
 
         let mut rows = div()
             .grid()
-            .grid_cols(5)
-            .gap(px(6.))
+            .grid_cols(if self.mode == Mode::Programmer {
+                metrics::KEYPAD_COLS_WIDE as u16
+            } else {
+                metrics::KEYPAD_COLS as u16
+            })
+            .gap(dp(6.))
             .flex_grow()
             .content_start();
         if self.mode == Mode::Scientific {
@@ -1592,7 +1689,7 @@ impl GpuiCalc {
         }
         content = content.child(rows);
 
-        let footer = div().flex().gap(px(12.)).child(toggle_button(
+        let footer = div().flex().gap(dp(12.)).child(toggle_button(
             self.lang.text().menu_grouping,
             self.grouping,
             dark,
@@ -1742,43 +1839,33 @@ impl Focusable for GpuiCalc {
     }
 }
 
-impl Render for GpuiCalc {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_dark = match self.theme {
-            ThemeMode::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-            ThemeMode::White => false,
-            ThemeMode::Dark => true,
-        };
-        let (bg, panel, ink, _, border, _) = colors(is_dark);
+impl GpuiCalc {
+    fn mode_controls(&self, is_dark: bool, cx: &mut Context<Self>) -> (gpui::Div, gpui::Div) {
+        let (_, panel, ink, _, border, _) = colors(is_dark);
         let t = self.lang.text();
-        let title = startup::mode_title(self.mode, self.lang);
-
         let mode_bar =
             div()
                 .flex()
                 .flex_wrap()
-                .gap(px(5.))
+                .gap(dp(5.))
                 .children(startup::MODES.iter().copied().map(|mode| {
                     let active = self.mode == mode;
                     div()
-                        .px(px(8.))
-                        .py(px(6.))
+                        .px(dp(8.))
+                        .py(dp(6.))
                         .rounded_md()
                         .bg(if active { border } else { panel })
                         .text_color(ink)
-                        .text_size(px(13.))
+                        .text_size(dp(13.))
                         .child(startup::mode_title(mode, self.lang))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(
                                 move |this: &mut Self,
                                       _: &MouseDownEvent,
-                                      _: &mut Window,
+                                      window: &mut Window,
                                       cx: &mut Context<Self>| {
-                                    this.set_mode(mode);
+                                    this.set_mode(mode, window);
                                     cx.notify();
                                 },
                             ),
@@ -1787,7 +1874,8 @@ impl Render for GpuiCalc {
 
         let options = div()
             .flex()
-            .gap(px(8.))
+            .flex_wrap()
+            .gap(dp(8.))
             .child(toggle_button(
                 t.lang_russian,
                 self.lang == Lang::Ru,
@@ -1859,43 +1947,82 @@ impl Render for GpuiCalc {
                 ),
             ));
 
-        let body = if self.mode == Mode::DateCalculation {
-            self.render_date(is_dark, cx)
-        } else {
-            self.render_calculator(is_dark, cx)
-        };
+        (options, mode_bar)
+    }
+}
 
-        div()
+impl Render for GpuiCalc {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_dark = match self.theme {
+            ThemeMode::System => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+            ThemeMode::White => false,
+            ThemeMode::Dark => true,
+        };
+        let (bg, _, ink, _, _, _) = colors(is_dark);
+        let t = self.lang.text();
+        let title = startup::mode_title(self.mode, self.lang);
+
+        let compact = compact_mode(self.mode);
+        let mut header =
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().text_size(dp(18.)).child(if compact {
+                    title.to_owned()
+                } else {
+                    format!("{} · {title}", t.app_title)
+                }));
+        let mut root = div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .p(px(14.))
+            .gap(dp(10.))
+            .p(dp(OUTER_PAD))
             .bg(bg)
             .text_color(ink)
             .track_focus(&self.focus_handle(cx))
-            .on_key_down(cx.listener(Self::on_key_down))
-            .child(
-                div()
+            .on_key_down(cx.listener(Self::on_key_down));
+        let content = div()
+            .id("calculator-content-scroll")
+            .flex_grow()
+            .min_h(px(0.))
+            .overflow_y_scroll();
+        if compact {
+            header = header.child(toggle_button(
+                format!("{} {}", t.menu_view, if self.show_menu { "▴" } else { "▾" }),
+                self.show_menu,
+                is_dark,
+                cx.listener(|this, _, _, cx| {
+                    this.show_menu = !this.show_menu;
+                    cx.notify();
+                }),
+            ));
+            root = root.child(header);
+            if self.show_menu {
+                let (options, mode_bar) = self.mode_controls(is_dark, cx);
+                let menu = div()
                     .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .child(format!("{} · {title}", t.app_title)),
-                    )
-                    .child(options),
-            )
-            .child(mode_bar)
-            .child(
-                div()
-                    .id("calculator-content-scroll")
-                    .flex_grow()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .child(body),
-            )
+                    .flex_col()
+                    .gap(dp(12.))
+                    .child(options)
+                    .child(mode_bar);
+                return root.child(content.child(menu));
+            }
+        } else {
+            let (options, mode_bar) = self.mode_controls(is_dark, cx);
+            root = root.child(header.child(options)).child(mode_bar);
+        }
+
+        let body = if self.mode == Mode::DateCalculation {
+            self.render_date(is_dark, cx)
+        } else {
+            self.render_calculator(is_dark, window, cx)
+        };
+        root.child(content.child(body))
     }
 }
 
@@ -2161,21 +2288,21 @@ fn input_editor(
     div()
         .flex()
         .flex_col()
-        .gap(px(4.))
-        .child(div().text_size(px(13.)).child(label))
+        .gap(dp(4.))
+        .child(div().text_size(dp(13.)).child(label))
         .child(
             div()
                 .w_full()
-                .h(px(42.))
-                .px(px(10.))
+                .h(dp(42.))
+                .px(dp(10.))
                 .rounded_md()
                 .overflow_x_hidden()
                 .border_1()
                 .border_color(if focused { accent } else { border })
                 .bg(panel)
                 .text_color(ink)
-                .text_size(px(16.))
-                .line_height(px(20.))
+                .text_size(dp(16.))
+                .line_height(dp(20.))
                 .items_center()
                 .cursor(gpui::CursorStyle::IBeam)
                 .child(canvas.w_full().h_full())
@@ -2193,18 +2320,18 @@ fn programmer_bit_rows(
     cx: &mut Context<GpuiCalc>,
 ) -> gpui::AnyElement {
     let active_bits = u32::from(word);
-    let mut high = div().grid().grid_cols(32).gap(px(2.));
+    let mut high = div().grid().grid_cols(32).gap(dp(2.));
     for bit in (32..64).rev() {
         high = high.child(programmer_bit_cell(bit, active_bits, value, dark, cx));
     }
-    let mut low = div().grid().grid_cols(32).gap(px(2.));
+    let mut low = div().grid().grid_cols(32).gap(dp(2.));
     for bit in (0..32).rev() {
         low = low.child(programmer_bit_cell(bit, active_bits, value, dark, cx));
     }
     div()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(dp(2.))
         .child(high)
         .child(low)
         .into_any()
@@ -2228,14 +2355,14 @@ fn programmer_bit_cell(
         "0"
     };
     let cell = div()
-        .min_h(px(22.))
+        .min_h(dp(22.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_sm()
         .bg(if is_on { accent } else { panel })
         .text_color(if enabled { ink } else { muted })
-        .text_size(px(10.))
+        .text_size(dp(10.))
         .child(label);
     if enabled {
         cell.on_mouse_down(
@@ -2271,14 +2398,14 @@ fn key_button(key: KeySpec, dark: bool, cx: &mut Context<GpuiCalc>) -> gpui::Any
     div()
         .col_span(key.span_x as u16)
         .row_span(key.span_y as u16)
-        .min_h(px(38.))
+        .min_h(dp(38.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_md()
         .bg(key_bg)
         .text_color(ink)
-        .text_size(px(16.))
+        .text_size(dp(16.))
         .child(text)
         .when(enabled, |this| {
             this.hover(|style| style.opacity(0.82)).on_mouse_down(
@@ -2305,14 +2432,14 @@ fn toggle_button(
 ) -> impl IntoElement {
     let (_, panel, ink, _, border, accent) = colors(dark);
     div()
-        .px(px(9.))
-        .py(px(6.))
+        .px(dp(9.))
+        .py(dp(6.))
         .rounded_md()
         .border_1()
         .border_color(if selected { accent } else { border })
         .bg(if selected { accent } else { panel })
         .text_color(ink)
-        .text_size(px(12.))
+        .text_size(dp(12.))
         .child(label)
         .on_mouse_down(MouseButton::Left, on_click)
 }
@@ -2341,8 +2468,8 @@ where
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .child(div().w(px(80.)).child(label))
+        .gap(dp(8.))
+        .child(div().w(dp(80.)).child(label))
         .child(toggle_button(
             "‹",
             false,
@@ -2360,8 +2487,8 @@ where
         .child(
             div()
                 .flex_grow()
-                .px(px(10.))
-                .py(px(7.))
+                .px(dp(10.))
+                .py(dp(7.))
                 .rounded_md()
                 .bg(colors(dark).1)
                 .text_color(colors(dark).2)
@@ -2396,7 +2523,7 @@ where
 {
     div()
         .flex()
-        .gap(px(5.))
+        .gap(dp(5.))
         .children(options.iter().map(|&(value, label)| {
             let is_selected = selected == Some(value);
             toggle_button(
@@ -2463,7 +2590,10 @@ fn main() {
     let screenshot_path = options.screenshot.clone();
     let app = Application::new();
     app.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
+        // SAFETY: this parameterless query is for initial placement on the
+        // primary display. Once opened GPUI supplies per-window DPI.
+        let monitor = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
+        let bounds = Bounds::centered(None, preferred_size(options.mode, monitor), cx);
         let capture_path = screenshot_path.clone();
         let handle = cx
             .open_window(
@@ -2471,7 +2601,13 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|cx| GpuiCalc::new(options, cx)),
+                |window, cx| {
+                    cx.new(|cx| {
+                        // GPUI draws once before open_window returns.
+                        track_dpi(window, cx);
+                        GpuiCalc::new(options, cx)
+                    })
+                },
             )
             .expect("open GPUI window");
         handle
@@ -2543,6 +2679,22 @@ fn finish_screenshot_error(path: &str, error: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standard_size_and_label_use_the_same_monitor_correction() {
+        for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
+            let monitor = dpi as f32 / 96.0;
+            let standard = preferred_size(Mode::Standard, monitor);
+            let rem = px(BASE_REM * content_scale::logical_scale(monitor));
+            assert_eq!(standard.width, dp(360.).to_pixels(rem));
+            assert_eq!(standard.height, dp(480.).to_pixels(rem));
+            assert!(standard.width < preferred_size(Mode::Coordinates, monitor).width);
+            if dpi == 144 {
+                assert_eq!((standard.width * monitor).round(), px(412.));
+                assert_eq!((standard.height * monitor).round(), px(549.));
+            }
+        }
+    }
 
     #[test]
     fn editor_slots_are_unique_and_cover_the_fixed_selection_store() {

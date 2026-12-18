@@ -11,7 +11,7 @@ $BinaryPath = [IO.Path]::GetFullPath($BinaryPath)
 $run = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) ('slint-dpi-' + [guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($run) | Out-Null
 $previous = $env:SLINT_SCALE_FACTOR
-$logicalSize = $null
+$logicalSize = @{ standard = @(400, 532); coordinates = @(760, 760) }
 $count = 0
 try {
     foreach ($dpi in @(96, 72, 120, 144, 168, 192, 240, 288, 384)) {
@@ -33,9 +33,9 @@ try {
             }
             $bitmap = [Drawing.Bitmap]::new($file)
             try {
-                if ($null -eq $logicalSize) { $logicalSize = @($bitmap.Width, $bitmap.Height) }
-                $width = [Math]::Round($logicalSize[0] * $factor)
-                $height = [Math]::Round($logicalSize[1] * $factor)
+                $scale = if ($factor -gt 1.0) { [Math]::Pow($factor, 1.0 / 3.0) } else { $factor }
+                $width = [Math]::Round($logicalSize[$mode][0] * $scale)
+                $height = [Math]::Round($logicalSize[$mode][1] * $scale)
                 if ($bitmap.Width -ne $width -or $bitmap.Height -ne $height) {
                     throw "Slint DPI geometry $dpi/${mode}: expected ${width}x$height, got $($bitmap.Width)x$($bitmap.Height)."
                 }

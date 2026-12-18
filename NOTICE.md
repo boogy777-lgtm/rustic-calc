@@ -20,8 +20,12 @@ The separately built Slint edition uses Slint 1.18.1 under the
 [Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0](https://github.com/slint-ui/slint/blob/v1.18.1/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md).
 Its desktop distribution requires the Slint attribution described in that license.
 The GPUI edition uses [Zed's GPUI 0.2.2](https://crates.io/crates/gpui/0.2.2),
-copyright 2022–2025 Zed Industries, Inc., licensed under Apache-2.0. Each
-Windows edition's release packaging generates a `THIRD-PARTY-NOTICES-<Edition>.txt`
+copyright 2022–2025 Zed Industries, Inc., licensed under Apache-2.0.
+The Rune edition uses [Rune from Anomaly](https://github.com/anomalyco/rune),
+copyright 2026 Anomaly, under MIT. Its notice bundle includes the workspace
+license, Rune's third-party notices and the SIL Open Font License for Inter.
+
+Each Windows edition's release packaging generates a `THIRD-PARTY-NOTICES-<Edition>.txt`
 bundle from its offline, locked Windows target graph. `cargo tree --edges normal`
 defines the active target dependency graph; the additional packages from
 `cargo tree --edges normal,build` are kept as a separate, conservative
@@ -29,8 +33,9 @@ build/codegen closure. Dev dependencies and inactive optional packages are
 excluded. Cargo tree entries are mapped to locked package metadata by exact
 name, version and repository.
 
-The generator includes legal files from cached crate archives. Where an exact
-crate archive omits them, `scripts/License-Notice-Exceptions.psd1` pins the
+The generator includes legal files from cached crate archives and the pinned
+Rune Git checkout. Where an exact crate archive omits them,
+`scripts/License-Notice-Exceptions.psd1` pins the
 upstream commit and verifies the vendored text's SHA-256. It never substitutes
 a generic license body for missing publisher terms or copyright attribution.
 Cargo `authors` metadata is reported as authors, never rewritten as a copyright
