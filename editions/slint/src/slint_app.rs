@@ -3,7 +3,6 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use rustic_calc_app::{
     actions::{self, Action, KeySpec, KeyStyle},
     coordinate_session::{CoordinateInputField, CoordinateSession, CoordinateTemplateSelection},
-    coordinates::catalogue,
     date::{DateError, DateField, DateMode, DateOperation, DateOutcome, DateSession},
     engine::{self, Mode, StatsState, WorksheetKind},
     i18n::{self, Lang, Text},
@@ -19,7 +18,7 @@ use rustic_calc_app::{
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
-    classic::{self, metrics, palette, Command},
+    classic::{self, coordinate_text, metrics, palette, Command},
     presentation, AppWindow, Classic, FieldSpec, KeyCell, Palette,
 };
 
@@ -639,15 +638,7 @@ impl AppState {
     fn coordinate_fields(&self) -> Vec<FieldSpec> {
         let text = i18n::coordinates::text(self.lang);
         if self.show_coordinate_help {
-            let help = format!(
-                "{}\n\n{}: {}\n{}: {}\n\n{}",
-                text.help,
-                text.source,
-                catalogue::SOURCE,
-                text.revision,
-                catalogue::REVISION,
-                catalogue::LICENSE
-            );
+            let help = coordinate_text::help(self.lang);
             return vec![
                 field(ID_COORD_TITLE, text.title, "", 6, Vec::new(), 0, -1),
                 field(ID_COORD_HELP, text.title, help, 4, Vec::new(), 0, -1),
@@ -825,30 +816,20 @@ impl AppState {
                 update(
                     ID_COORD_NORTHING,
                     output
-                        .map(|point| engine::format_number(point.northing_m, self.grouping))
+                        .map(|point| coordinate_text::value(point.northing_m))
                         .unwrap_or_default(),
                 );
                 update(
                     ID_COORD_EASTING,
                     output
-                        .map(|point| engine::format_number(point.easting_m, self.grouping))
+                        .map(|point| coordinate_text::value(point.easting_m))
                         .unwrap_or_default(),
                 );
-                let text = i18n::coordinates::text(self.lang);
-                let note = if let Some(template) = self.coordinates.selected_template() {
-                    let status = if self.coordinates.definition().trim() == template.definition {
-                        text.original
-                    } else {
-                        text.modified
-                    };
-                    format!("{}: {} · {status}", text.source, template.id.as_str())
-                } else if self.coordinates.definition().is_empty()
-                    && self.coordinates.templates().is_empty()
-                {
-                    text.no_templates.to_owned()
-                } else {
-                    text.custom_status.to_owned()
-                };
+                let note = coordinate_text::source(
+                    &self.coordinates,
+                    &self.coordinates.templates(),
+                    self.lang,
+                );
                 update(ID_COORD_SOURCE, note);
             }
             _ => {}
@@ -890,18 +871,7 @@ impl AppState {
                 .worksheet()
                 .and_then(|session| session.formatted_result(self.grouping))
                 .unwrap_or_default(),
-            Mode::Coordinates => self
-                .coordinates
-                .result()
-                .and_then(|result| result.as_ref().ok())
-                .map(|point| {
-                    format!(
-                        "X {}   Y {}",
-                        engine::format_number(point.northing_m, self.grouping),
-                        engine::format_number(point.easting_m, self.grouping)
-                    )
-                })
-                .unwrap_or_default(),
+            Mode::Coordinates => coordinate_text::copy(&self.coordinates, self.lang),
         }
     }
 
@@ -1060,6 +1030,11 @@ impl AppState {
         }
         self.field_model.set_vec(fields);
         self.refresh_keys(p);
+        ui.global::<Classic>().set_menu_cut(t.menu_cut.into());
+        ui.global::<Classic>().set_menu_copy(t.menu_copy.into());
+        ui.global::<Classic>().set_menu_paste(t.menu_paste.into());
+        ui.global::<Classic>()
+            .set_menu_select_all(t.menu_select_all.into());
         ui.set_app_title(t.app_title.into());
         ui.set_mode_index(mode_index(self.mode) as i32);
         ui.set_form(classic::has_sidebar(self.mode));

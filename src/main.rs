@@ -10,7 +10,7 @@ mod views;
 use app::App;
 use platform::WindowHandler;
 use rustic_calc_app::startup::LaunchOptions;
-use rustic_calc_app::{actions, coordinates, engine, i18n, units};
+use rustic_calc_app::{actions, engine, i18n, units};
 
 pub use units::date_parts;
 

@@ -1,4 +1,4 @@
-import { AboutSlint, ScrollView, TextEdit } from "std-widgets.slint";
+import { AboutSlint, ScrollView } from "std-widgets.slint";
 export { Palette } from "std-widgets.slint";
 
 // Values originate in the Win32 renderer. Slint only lays out and draws them.
@@ -28,6 +28,10 @@ export struct Sizes {
 
 export global Classic {
     in property <Skin> p;
+    in property <string> menu-cut;
+    in property <string> menu-copy;
+    in property <string> menu-paste;
+    in property <string> menu-select-all;
     in property <Sizes> s;
 }
 
@@ -296,6 +300,76 @@ component Editor inherits Rectangle {
     }
 }
 
+// PROJ definitions and F2 help share the same themed editor. The native
+// TextInput owns selection, composition, undo and clipboard operations.
+component MultilineEditor inherits Rectangle {
+    in property <FieldSpec> field;
+    in property <int> paste-request;
+    callback edited(string);
+    forward-focus: input;
+    background: Classic.p.edit;
+    border-width: 1phx;
+    border-radius: Classic.s.radius;
+    border-color: input.has-focus ? Classic.p.edit-focus : Classic.p.border;
+    changed paste-request => { if input.has-focus && !input.read-only { input.paste(); } }
+
+    ContextMenuArea {
+        Menu {
+            if !input.read-only: MenuItem {
+                title: Classic.menu-cut;
+                activated => { input.cut(); }
+            }
+            MenuItem {
+                title: Classic.menu-copy;
+                enabled: !input.text.is-empty;
+                activated => { input.copy(); }
+            }
+            if !input.read-only: MenuItem {
+                title: Classic.menu-paste;
+                activated => { input.paste(); }
+            }
+            MenuItem {
+                title: Classic.menu-select-all;
+                enabled: !input.text.is-empty;
+                activated => { input.select-all(); }
+            }
+        }
+
+        view := ScrollView {
+            x: Classic.s.gap; y: Classic.s.gap;
+            width: root.width - 2 * Classic.s.gap;
+            height: root.height - 2 * Classic.s.gap;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, input.preferred-height);
+
+            input := TextInput {
+                x: 0px; y: 0px;
+                width: view.visible-width - Classic.s.gap;
+                height: view.content-height;
+                page-height: view.visible-height;
+                single-line: false;
+                wrap: word-wrap;
+                vertical-alignment: top;
+                font-family: Classic.s.family;
+                font-size: Classic.s.body;
+                color: Classic.p.edit-text;
+                selection-background-color: Classic.p.selected;
+                selection-foreground-color: Classic.p.selected-text;
+                accessible-label: root.field.label;
+                read-only: root.field.kind == 4;
+                text: root.field.value;
+                edited => { root.edited(self.text); }
+                cursor-position-changed(pos) => {
+                    // Scroll just enough to expose the caret and its line.
+                    view.content-y = clamp(
+                        clamp(view.content-y, -pos.y, view.visible-height - pos.y - Classic.s.label-h),
+                        view.visible-height - self.height, 0px);
+                }
+            }
+        }
+    }
+}
+
 component Choice inherits Rectangle {
     in property <FieldSpec> field;
     callback selected(int);
@@ -452,14 +526,9 @@ component FieldRow inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
-    if root.field.kind == 3 || root.field.kind == 4: TextEdit {
-        width: parent.width; height: parent.height;
-        property <int> edit-paste: root.paste-request;
-        changed edit-paste => { if self.has-focus && !self.read-only { self.paste(); } }
-        text: root.field.value;
-        font-family: Classic.s.family;
-        font-size: Classic.s.body;
-        read-only: root.field.kind == 4;
+    if root.field.kind == 3 || root.field.kind == 4: MultilineEditor {
+        field: root.field;
+        paste-request: root.paste-request;
         edited(value) => { root.edited(value); }
     }
     if root.field.kind == 5: ButtonFace {

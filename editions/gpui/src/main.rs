@@ -480,16 +480,7 @@ impl GpuiCalc {
                 .active_worksheet()
                 .and_then(|session| session.formatted_result(self.grouping))
                 .unwrap_or_default(),
-            Mode::Coordinates => match self.coordinates.result() {
-                Some(Ok(point)) => {
-                    let text = rustic_calc_app::i18n::coordinates::text(self.lang);
-                    format!(
-                        "{}: {:.3}\r\n{}: {:.3}",
-                        text.northing, point.northing_m, text.easting, point.easting_m
-                    )
-                }
-                _ => String::new(),
-            },
+            Mode::Coordinates => classic::coordinate_text::copy(&self.coordinates, self.lang),
         }
     }
 
@@ -1030,16 +1021,7 @@ fn mode_for_keystroke(key: &str) -> Option<Mode> {
 }
 
 fn coordinate_help_text(lang: Lang) -> String {
-    let text = rustic_calc_app::i18n::coordinates::text(lang);
-    format!(
-        "{}\n\n{}: {}\n{}: {}\n\n{}",
-        text.help.replace("\r\n", "\n"),
-        text.source,
-        rustic_calc_app::coordinates::catalogue::SOURCE,
-        text.revision,
-        rustic_calc_app::coordinates::catalogue::REVISION,
-        rustic_calc_app::coordinates::catalogue::LICENSE,
-    )
+    classic::coordinate_text::help(lang)
 }
 
 fn input_index(target: InputTarget) -> usize {

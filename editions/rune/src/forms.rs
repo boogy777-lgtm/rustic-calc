@@ -1,11 +1,11 @@
 //! Rune owns focus, selection and undo. Sessions own the raw drafts and results.
+use super::classic::coordinate_text;
 use super::{State, Ui, metrics::*};
 use rune::{Align, El, HasPopup, Key, ScrollSpec, Side, TextEdit, col, row, text, text_input};
 use rustic_calc_app::actions::Action;
 use rustic_calc_app::coordinate_session::{
     CoordinateInputField as Coord, CoordinateSession, CoordinateTemplateSelection,
 };
-use rustic_calc_app::coordinates::catalogue;
 use rustic_calc_app::date::{
     DateError, DateField, DateMode, DateOperation, DateOutcome, DateSession,
 };
@@ -221,16 +221,7 @@ impl Forms {
             Mode::Worksheet(kind) => self.sheets[self.sheet_index(kind)]
                 .formatted_result(grouping)
                 .unwrap_or_default(),
-            Mode::Coordinates => match self.coordinates.result() {
-                Some(Ok(point)) => {
-                    let t = coordinates::text(lang);
-                    format!(
-                        "{}: {:.3}\r\n{}: {:.3}",
-                        t.northing, point.northing_m, t.easting, point.easting_m
-                    )
-                }
-                _ => String::new(),
-            },
+            Mode::Coordinates => coordinate_text::copy(&self.coordinates, lang),
             _ => String::new(),
         }
     }
@@ -688,14 +679,7 @@ impl Forms {
                 ),
         );
         if self.help {
-            let help = format!(
-                "{}{}\n{}: {}\n\n{}",
-                t.help.replace("\r\n", "\n"),
-                catalogue::SOURCE,
-                t.revision,
-                catalogue::REVISION,
-                catalogue::LICENSE
-            );
+            let help = coordinate_text::help(lang);
             return body.h_full().child(
                 control(ui, col())
                     .key("coord-help-view")
@@ -753,23 +737,7 @@ impl Forms {
             },
         );
 
-        let source = if let Some(index) = selected {
-            let template = &templates[index];
-            let status = if session.definition().trim() == template.definition {
-                t.original
-            } else {
-                t.modified
-            };
-            format!(
-                "{}: geo-ts/msk · {} · {status}",
-                t.source,
-                template.id.as_str()
-            )
-        } else if templates.is_empty() && session.definition().is_empty() {
-            t.no_templates.into()
-        } else {
-            t.custom_status.into()
-        };
+        let source = coordinate_text::source(session, &templates, lang);
         let choices = row()
             .gap(GAP_SECTION)
             .child(labeled(ui, t.region, region_picker).grow(1.0))
@@ -804,8 +772,8 @@ impl Forms {
         );
         let (northing, easting, error) = match session.result() {
             Some(Ok(point)) => (
-                format!("{:.3}", point.northing_m),
-                format!("{:.3}", point.easting_m),
+                coordinate_text::value(point.northing_m),
+                coordinate_text::value(point.easting_m),
                 String::new(),
             ),
             Some(Err(error)) => (

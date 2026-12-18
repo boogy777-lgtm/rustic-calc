@@ -18,7 +18,8 @@ impl Ui {
     }
 
     pub fn font(size: i32) -> TextStyle {
-        TextStyle::new(size as f32, 400.0).family(Family::Named(FONT_FAMILY))
+        let weight = if size == FONT_TITLE { 600.0 } else { 400.0 };
+        TextStyle::new(size as f32, weight).family(Family::Named(FONT_FAMILY))
     }
 
     pub fn measure(label: &str, size: i32) -> f32 {

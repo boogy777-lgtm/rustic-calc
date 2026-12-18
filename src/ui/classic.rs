@@ -5,6 +5,8 @@
 
 #[path = "color.rs"]
 pub mod color;
+#[path = "coordinate_text.rs"]
+pub mod coordinate_text;
 #[cfg(windows)]
 #[path = "../platform/menu_metrics.rs"]
 pub(crate) mod menu_metrics;

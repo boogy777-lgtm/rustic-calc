@@ -1,6 +1,7 @@
 //! GPUI rendering of the Win32 forms. The parent supplies the outside margins,
 //! menu and statistics sidebar. Controls here use the remaining client area.
 use super::*;
+use classic::coordinate_text;
 use gpui::{Div, FontWeight, ScrollHandle, SharedString, deferred};
 use metrics::*;
 use rustic_calc_app::i18n::{self, coordinates as strings};
@@ -673,23 +674,7 @@ impl GpuiCalc {
             .child(labeled(t.region, region, p))
             .child(labeled(t.template, template, p));
 
-        let source = if let Some(index) = selected {
-            let template = &templates[index];
-            let status = if self.coordinates.definition().trim() == template.definition {
-                t.original
-            } else {
-                t.modified
-            };
-            format!(
-                "{}: geo-ts/msk · {} · {status}",
-                t.source,
-                template.id.as_str()
-            )
-        } else if templates.is_empty() && self.coordinates.definition().is_empty() {
-            t.no_templates.into()
-        } else {
-            t.custom_status.into()
-        };
+        let source = coordinate_text::source(&self.coordinates, &templates, self.lang);
         let reset = form_button("coordinate-reset", t.reset, false, p)
             .w(dp(COORDINATE_TOOL_W))
             .h(dp(FIELD_H))
@@ -729,8 +714,8 @@ impl GpuiCalc {
                 }));
         let (northing, easting, error) = match self.coordinates.result() {
             Some(Ok(point)) => (
-                format!("{:.3}", point.northing_m),
-                format!("{:.3}", point.easting_m),
+                coordinate_text::value(point.northing_m),
+                coordinate_text::value(point.easting_m),
                 String::new(),
             ),
             Some(Err(error)) => (
