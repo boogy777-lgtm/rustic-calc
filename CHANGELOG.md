@@ -4,6 +4,10 @@
 
 - Added a fourth Windows edition with Anomaly Rune, shared calculator
   sessions, native Rune text editors, headless screenshots and an installer.
+- Rune switches modes without animating controls through the previous layout.
+  Forms of equal size keep the current window dimensions.
+- Added an offline comparison of all four interfaces and a new HTML report
+  for each successful four-edition build.
 - Reduced high-DPI growth in all editions and compacted the standard layouts
   in GPUI and Slint. At 150%, content scales to approximately 114.5%.
 - All four installers offer per-user `calc` and `калькулятор` commands in CMD.

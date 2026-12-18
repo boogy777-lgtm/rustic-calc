@@ -1012,7 +1012,7 @@ mod tests {
         rt.click("field-Unit(Value)");
         key(&mut rt, Key::Text("12,".into()));
         assert_eq!(rt.state.forms.units.text(UnitField::Value), "12,");
-        rt.update(|s, _| s.set_mode(Mode::DateCalculation));
+        rt.update(|s, tx| s.set_mode(Mode::DateCalculation, tx));
         rt.frame(0.0);
         rt.click("field-Date(From)");
         key(&mut rt, Key::Enter);
@@ -1020,7 +1020,7 @@ mod tests {
             rt.state.forms.date.result(),
             Some(Ok(DateOutcome::Difference { total_days: 0, .. }))
         ));
-        rt.update(|s, _| s.set_mode(Mode::UnitConversion));
+        rt.update(|s, tx| s.set_mode(Mode::UnitConversion, tx));
         rt.frame(0.0);
         let forms = &rt.state.forms;
         let slot = forms.slot(Field::Unit(UnitField::Value));

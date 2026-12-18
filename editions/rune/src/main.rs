@@ -38,7 +38,11 @@ struct State {
     can_paste: bool,
     calculator: Calculator,
     forms: Forms,
-    sizing: Option<(Mode, f32)>,
+    monitor: Option<f32>,
+    requested_size: Option<(f32, f32)>,
+    // Immediate input builds a view before the host receives the new viewport.
+    // Only that build needs the requested client dimensions.
+    first_layout: Cell<Option<(f32, f32)>>,
     // Tx::scale includes the *last committed* view zoom, even if multiple
     // events and polls are processed before Rune commits another view.
     drawn_zoom: Cell<f32>,
@@ -56,16 +60,52 @@ impl State {
             can_paste: false,
             calculator: Calculator::new(),
             forms: Forms::new(today),
-            sizing: None,
+            monitor: None,
+            requested_size: None,
+            first_layout: Cell::new(None),
             drawn_zoom: Cell::new(1.0),
         }
     }
 
-    fn set_mode(&mut self, mode: Mode) {
+    fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
+        // The native window jump and Rune's layout animation are independent.
+        // End any running tracks (including an opening menu) in this commit.
+        tx.settle();
         self.forms.dismiss();
         self.panel = Panel::Main;
         self.history = false;
         self.mode = mode;
+        self.sync_window(tx, true);
+    }
+
+    fn sync_window(&mut self, tx: &mut Tx, switching: bool) -> bool {
+        let measured = tx.scale() / self.drawn_zoom.get();
+        let same_monitor = self
+            .monitor
+            .filter(|scale| (scale - measured).abs() < 0.0001);
+        if !switching && same_monitor.is_some() {
+            return false;
+        }
+        let monitor = same_monitor.unwrap_or(measured);
+        let size = window_size(self.mode, monitor);
+        // Keep the user's size when moving between units, dates and worksheets.
+        if same_monitor.is_some() && self.requested_size == Some(size) {
+            return false;
+        }
+        self.monitor = Some(monitor);
+        self.requested_size = Some(size);
+        if switching {
+            // Mirror Rune's Windows client rounding before laying out controls.
+            let zoom = content_scale::logical_scale(monitor);
+            let points = |n: f32| (n * monitor).round() / monitor / zoom;
+            self.first_layout
+                .set(Some((points(size.0), points(size.1))));
+        } else {
+            self.first_layout.set(None);
+        }
+        tx.set_window_size_limits(Some(size), None);
+        tx.resize_window_instant(size);
+        true
     }
 
     fn apply(&mut self, action: Action) {
@@ -103,17 +143,8 @@ fn window_size(mode: Mode, monitor: f32) -> (f32, f32) {
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let monitor = tx.scale() / s.drawn_zoom.get();
-    if s.sizing
-        .is_some_and(|(mode, last)| mode == s.mode && (last - monitor).abs() < 0.0001)
-    {
-        return false;
-    }
-    s.sizing = Some((s.mode, monitor));
-    let size = window_size(s.mode, monitor);
-    tx.set_window_size_limits(Some(size), None);
-    tx.resize_window_instant(size);
-    true
+    // Initial placement and changes of monitor DPI.
+    s.sync_window(tx, false)
 }
 
 // Mode and menu shortcuts precede focused editors. Rune keeps IME composition,
@@ -122,7 +153,7 @@ fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     match event.key {
         Key::Command(c) if c.is_ascii() && !event.mods.shift && !event.mods.alt => {
             if let Some(mode) = startup::mode_shortcut(c as u8) {
-                s.set_mode(mode);
+                s.command(Command::Mode(mode), tx);
             } else if c == 'c' && !tx.text_focused() && s.panel == Panel::Main {
                 tx.copy(s.copy_text());
             } else if c == 'h' && classic::has_history_popup(s.mode) {
@@ -166,15 +197,18 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let monitor = s.sizing.map_or(1.0, |(_, monitor)| monitor);
+    let monitor = s.monitor.unwrap_or(1.0);
     let zoom = content_scale::logical_scale(monitor);
     cx.zoom(zoom);
     s.drawn_zoom.set(zoom);
     let scale = content_scale::physical_scale(monitor);
+    // Always observe the actual viewport so manual resizing, DPI changes and
+    // Windows' pixel rounding take effect as soon as the host reports them.
+    let (width, height) = s.first_layout.take().unwrap_or(cx.window_size());
     let ui = Ui {
         palette: palette::resolve(s.theme, cx.system_dark()),
-        width: cx.window_size().0,
-        height: cx.window_size().1,
+        width,
+        height,
         menu_height: classic::menu_height(scale),
         scale,
     };
@@ -213,13 +247,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let root = col()
         .key("calculator")
-        .w_full()
-        .h_full()
+        .size(width, height)
         .fill(Ui::color(p.panel))
         .on_paste(|s: &mut State, value, _| s.paste(value))
         .child(ui.menu_bar(s))
         .child(body);
-    ui.overlay(root, s)
+    // Rune always constrains the outermost element to the current viewport.
+    el().w_full()
+        .h_full()
+        .child(ui.overlay(root, s).absolute(0.0, 0.0))
 }
 
 fn color_scheme(theme: ThemeMode) -> ColorScheme {
@@ -240,6 +276,10 @@ fn app(state: State, size: (f32, f32)) -> App<State> {
     }
     .with_state(state)
     .color_scheme(scheme)
+    // Drain both mode shortcuts and menu presses before drawable acquisition.
+    // The host can apply the pending window size before presenting the new UI.
+    .keyboard_dispatch(rune::KeyboardDispatch::Immediate)
+    .pointer_dispatch(rune::PointerDispatch::Immediate)
     .on_key_capture(capture)
     .args([])
 }

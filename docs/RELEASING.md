@@ -78,6 +78,14 @@ GPUI needs a compatible Direct3D 11 device and driver. Its screenshots capture
 the app window only and fail when the compositor cannot return a usable frame. They never copy
 pixels from the surrounding desktop.
 
+After the parity check, `scripts/build_ui_comparison.py` combines the 264 smoke
+captures and measurements from 18 Slint scale tests into
+`ui/RusticCalc-Compare.html`. The generator reuses the measured Win32 frame
+to align clients. CI uploads this offline page as the separate
+`RusticCalc-Compare` artifact. It is excluded from installers, release assets
+and executable checksums. The snapshot in `docs/` stays pinned to its original
+run so that a routine build never modifies tracked files.
+
 Rune uses a pinned Git checkout of `anomalyco/rune`. When upgrading it, review
 the new revision and update `editions/rune/Cargo.toml`, its lockfile and
 `RUNE_PIN` in `tools/check_project.py` together. The notice generator reads

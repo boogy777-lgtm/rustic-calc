@@ -11,6 +11,16 @@ The app is MIT licensed and has a Russian and English UI.
 
 ![Scientific mode, dark theme](docs/images/scientific-dark.png)
 
+### Compare the four interfaces
+
+Download [RusticCalc-Compare.html](docs/RusticCalc-Compare.html) using
+**Download raw file** and open it locally in a modern browser. This offline
+[reference build](https://github.com/boogy777-lgtm/rustic-calc/actions/runs/50238309087)
+contains 264 Windows captures. Choose a mode, language and theme, then compare
+all editions side by side or drag the divider over Win32 and one other edition.
+Each successful four-edition CI build provides a fresh **RusticCalc-Compare**
+artifact. Still images show the layout. They cannot demonstrate switching speed.
+
 ## Download
 
 Check [Releases](https://github.com/boogy777-lgtm/rustic-calc/releases) for published builds.

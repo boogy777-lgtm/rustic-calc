@@ -35,6 +35,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_project.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/test_ui_comparison.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:BUILD_REF.StartsWith('refs/tags/')) {
             python tools/check_project.py --tag $env:BUILD_TAG
           }
@@ -130,6 +132,13 @@ jobs:
             dist/editions/THIRD-PARTY-NOTICES-Slint.txt
             dist/editions/THIRD-PARTY-NOTICES-GPUI.txt
             dist/editions/THIRD-PARTY-NOTICES-Rune.txt
+          if-no-files-found: error
+
+      - name: Offline GUI comparison
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: RusticCalc-Compare
+          path: dist/editions/ui/RusticCalc-Compare.html
           if-no-files-found: error
 
       - name: Edition UI evidence

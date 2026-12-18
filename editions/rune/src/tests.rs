@@ -299,3 +299,84 @@ fn native_caption_uses_shared_title_and_tracks_theme_changes() {
         assert_eq!(rt.core().effective_color_scheme(), expected);
     }
 }
+
+#[test]
+fn keyboard_and_menu_switches_do_not_wait_for_a_drawable() {
+    let state = State::new(LaunchOptions::parse([]), Date::new(2026, 12, 18).unwrap());
+    let application = app(state, window_size(Mode::Standard, 1.0));
+    assert_eq!(
+        application.keyboard_dispatch,
+        rune::KeyboardDispatch::Immediate
+    );
+    assert_eq!(
+        application.pointer_dispatch,
+        rune::PointerDispatch::Immediate
+    );
+}
+
+#[test]
+fn first_mode_layout_matches_the_resized_window_without_spring_frames() {
+    for dpi in [72, 96, 120, 144, 168, 192, 240, 288, 384] {
+        let scale = dpi as f32 / 96.0;
+        let mut rt = start(Mode::Standard, scale);
+        rt.core_mut().host.window_frame.take();
+        for (c, id) in [
+            ('2', "readout"),
+            ('3', "bits"),
+            ('4', "history-panel"),
+            ('5', "field-Unit(Value)"),
+            ('g', "field-Coordinate(Height)"),
+            ('1', "key-10"),
+        ] {
+            if c == '2' {
+                rt.click("menu-0");
+                rt.click("item-Mode(Scientific)");
+            } else {
+                ctrl(&mut rt, c);
+            }
+            let mode = startup::mode_shortcut(c as u8).unwrap();
+            assert_eq!(rt.state.mode, mode);
+            assert!(rt.settled(), "pending transition in {mode:?} at {dpi} DPI");
+            assert!(rt.presented("menu-popup").is_none());
+            let first = rt.presented(id).unwrap().0;
+            // A native resize arrives after the immediate input pass. Match the
+            // host's device-pixel rounding and preserve any running springs.
+            let request = rt.core_mut().host.window_frame.take().unwrap();
+            let (w, h) = request.size.unwrap();
+            assert!(!request.animate);
+            let actual = ((w * scale).round() / scale, (h * scale).round() / scale);
+            rt.step_viewport(actual, scale);
+            rt.frame(1.0 / 60.0);
+            let landed = rt.presented(id).unwrap().0;
+            for (a, b) in first.into_iter().zip(landed) {
+                assert!(
+                    (a - b).abs() * rt.input_scale() <= 1.0,
+                    "{mode:?} at {dpi} DPI: {first:?} -> {landed:?}"
+                );
+            }
+            // The resize itself is a separate commit. Hover may still be active,
+            // but another display tick must not move any of these controls.
+            rt.frame(1.0 / 60.0);
+            assert_eq!(landed, rt.presented(id).unwrap().0);
+            assert!(rt.core().host.window_frame.is_none());
+        }
+    }
+}
+
+#[test]
+fn same_size_forms_keep_the_user_viewport_without_native_resize_requests() {
+    let mut rt = start(Mode::UnitConversion, 1.5);
+    rt.core_mut().host.window_frame.take();
+    rt.core_mut().host.window_size_limits.take();
+    rt.set_viewport((810.0, 530.0), 1.5);
+    rt.frame(0.0);
+    let initial = rt.presented("calculator").unwrap().0;
+    rt.click("field-Unit(Value)");
+    for key in ['6', '7', '8', '9', '0', 'u', '5'] {
+        ctrl(&mut rt, key);
+        assert!(rt.settled());
+        assert_eq!(rt.presented("calculator").unwrap().0, initial);
+        assert!(rt.core().host.window_frame.is_none());
+        assert!(rt.core().host.window_size_limits.is_none());
+    }
+}

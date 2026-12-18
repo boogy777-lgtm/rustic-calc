@@ -50,7 +50,7 @@ impl State {
         self.panel = Panel::Main;
         tx.blur();
         match command {
-            Command::Mode(mode) => self.set_mode(mode),
+            Command::Mode(mode) => self.set_mode(mode, tx),
             Command::Language(lang) => {
                 self.lang = lang;
                 tx.set_title(lang.text().app_title);

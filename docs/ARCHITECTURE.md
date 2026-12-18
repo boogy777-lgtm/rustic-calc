@@ -78,6 +78,13 @@ modes before field dispatch. Rune handles editing and clipboard shortcuts
 within fields. The screenshot path renders the calculator subtree in memory
 without reading the desktop. The same view serves interactive and headless tests.
 
+Rune drains key presses and pointer clicks before acquiring the next drawable.
+Both paths use the same mode command, settle ongoing layout transitions and
+request the new minimum and client size in one transaction. The first layout
+uses the requested size rounded to device pixels while the native resize is
+pending. Later layouts use the actual viewport, including manual resizing.
+Switches between equal-size forms keep the current window size.
+
 ## State and lifetime
 
 Views are cached by `ViewManager`; native children are created on entry and

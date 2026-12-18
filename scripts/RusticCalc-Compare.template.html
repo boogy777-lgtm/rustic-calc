@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rustic Calc · Сравнение интерфейсов</title>
+  <style>
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body { background: #f3f6f9; color: #152e43; margin: 0; font: 15px/1.45 'Segoe UI',system-ui,sans-serif }
+    main { width: min(96%,1880px); margin: auto; padding: 28px 10px 24px }
+    header, .row, .switch, .sides, footer, .head { display: flex; align-items: center }
+    header, footer, .sides, .head { justify-content: space-between }
+    header, footer, .row { flex-wrap: wrap; gap: 12px }
+    h1 { font-size: clamp(23px,2.4vw,36px); line-height: 1.15; font-weight: 650; letter-spacing: -.04em; margin: 12px 0 0 }
+    #brand { font-weight: 680; letter-spacing: .015em; display: flex; align-items: center; gap: 9px }
+    #brand::before { content: "="; display: grid; place-items: center; width: 25px; height: 25px; border-radius: 6px; color: #433119; background: #f5b949; font: 700 21px/1 Arial }
+    small, footer, aside, .size { font-size: 13px; color: #4b6176 }
+    aside { text-align: right }
+    aside strong { display: block; color: #193850; font-size: 16px }
+    .row { margin: 23px 0; align-items: flex-end; gap: 16px 24px; padding-bottom: 22px; border-bottom: 1px solid #d5dfe6 }
+    .group { display: grid; gap: 5px; font-weight: 600; color: #465d71; font-size: 13px; min-width: 0 }
+    select, button { cursor: pointer; font: 550 14px/1.3 'Segoe UI',system-ui,sans-serif; color: #213e56; background: white; min-height: 39px; border: 0; padding: 0 13px }
+    select { width: 100%; border: 1px solid #c9d6df; border-radius: 8px; min-height: 41px; padding-right: 4px }
+    .switch { border: 1px solid #c9d6df; border-radius: 8px; overflow: hidden; background: white }
+    button { flex: 1; white-space: nowrap }
+    button + button { border-left: 1px solid #dbe5ed }
+    button:hover { background: #e8eff6 }
+    button[aria-pressed=true] { color: white; background: #1a466d }
+    button:focus-visible, select:focus-visible { outline: 2px solid #f5b949; outline-offset: -3px }
+    #view { margin-left: auto }
+    #gallery { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 22px 18px; max-width: var(--four); margin: auto }
+    #gallery.wide { grid-template-columns: repeat(2,minmax(0,1fr)); max-width: var(--two) }
+    article { min-width: 0 }
+    .head { margin-bottom: 10px; gap: 6px; flex-wrap: wrap }
+    .head b { display: flex; align-items: center; gap: 9px; font-size: 17px }
+    .tag { color: #714600; font-size: 11px; background: #ffe8b7; border-radius: 5px; padding: 2px 6px; font-weight: 620 }
+    .size { font-variant-numeric: tabular-nums }
+    .frame { position: relative; max-width: 100%; margin: auto; box-shadow: 0 0 0 1px #b5c7d7,0 5px 12px #163c5610; border-radius: 3px; overflow: hidden }
+    .layer, .client { overflow: hidden; position: absolute; inset: 0 }
+    .client img { position: absolute; user-select: none; pointer-events: none }
+    #compare { max-width: 1000px; margin: auto; text-align: center }
+    .sides { margin: 0 auto 13px; font-size: 16px; gap: 14px; max-width: 580px }
+    .sides button { padding: 0 12px }
+    #divider { position: absolute; height: 100%; width: 2px; background: #ffb632; box-shadow: 0 0 0 1px #5835036b; top: 0; transform: translateX(-1px) }
+    #drag { display: block; margin: 16px auto 9px; width: 100%; accent-color: #1a466d; cursor: ew-resize }
+    footer { padding-top: 18px; margin-top: 27px; border-top: 1px solid #d5dfe6; line-height: 1.65 }
+    a { color: #1a537b; text-underline-offset: 3px }
+    details { margin: 28px auto 0; border-radius: 10px; background: #fff; border: 1px solid #d5dfe6; max-width: 1326px }
+    summary { font-size: 15px; cursor: pointer; padding: 15px 18px; font-weight: 600; color: #1a466d }
+    .details { padding: 0 18px 17px; color: #364f65; font-size: 14px; display: grid; grid-template-columns: 1fr 1.4fr; gap: 12px 30px }
+    .details p { margin: 0 0 12px }
+    table { border-collapse: collapse; font-variant-numeric: tabular-nums }
+    td, th { padding: 5px 8px; text-align: right; border-bottom: 1px solid #e8eef3 }
+    th { font-weight: 600 }
+    th:first-child, td:first-child { text-align: left }
+    .chosen { background: #ffefcf; color: #563900; font-weight: 650 }
+    @media (max-width: 1130px) {
+      #view { margin-left: 0 }
+      #gallery { max-width: var(--two); grid-template-columns: repeat(2,minmax(0,1fr)) }
+    }
+    @media (max-width: 900px) {
+      .details { grid-template-columns: 1fr; padding: 0 10px 14px }
+      td, th { font-size: clamp(11px,3vw,14px); padding: 5px 2px }
+      td { white-space: nowrap }
+      summary { padding: 13px 10px }
+    }
+    @media (max-width: 760px) {
+      main { width: 100%; padding: 20px 14px }
+      aside { text-align: left }
+      aside strong { font-size: 14px }
+      #gallery.wide { grid-template-columns: 1fr }
+      #gallery { gap: 18px 12px }
+      .row { display: grid; grid-template-columns: auto 1fr; gap: 11px; margin: 17px 0; padding-bottom: 17px }
+      .group:first-child, #view { grid-column: span 2 }
+      .switch button { padding: 0 7px; font-size: 13px }
+      .head b { font-size: 15px }
+      .head { gap: 1px; display: grid }
+      .size { font-size: 12px }
+      .sides { font-size: 15px }
+      .sides .switch button { padding: 0 9px }
+    }
+    @media (max-width: 390px) {
+      .row { display: flex; flex-direction: column; align-items: stretch }
+      .head b { gap: 5px }
+      .tag { padding: 2px 4px; font-size: 10px }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><div id="brand">Rustic Calc</div><h1>Сравнение интерфейсов</h1></div>
+    <aside><strong>Windows x64</strong><span id="counts"></span></aside>
+  </header>
+  <p id="template">Это шаблон отчёта. После сборки четырёх версий откройте
+    <code>ui/RusticCalc-Compare.html</code> в папке сборки.</p>
+  <noscript>Для сравнения снимков требуется JavaScript.</noscript>
+  <div id="report" hidden>
+    <div class="row">
+      <label class="group" for="mode">Режим<select id="mode"></select></label>
+      <div class="group">Язык
+        <div class="switch" id="lang" role="group" aria-label="Язык">
+          <button value="">RU</button><button value="-en">EN</button>
+        </div>
+      </div>
+      <div class="group">Тема
+        <div class="switch" id="theme" role="group" aria-label="Тема">
+          <button value="system">Системная</button><button value="white">Светлая</button><button value="dark">Тёмная</button>
+        </div>
+      </div>
+      <div class="group" id="view">Сравнение
+        <div class="switch" id="layout" role="group" aria-label="Сравнение">
+          <button value="all">Все версии</button><button value="split">Наложение</button>
+        </div>
+      </div>
+    </div>
+    <section id="gallery" aria-label="Четыре версии"></section>
+    <section id="compare" hidden>
+      <div class="sides">
+        <strong>Win32</strong>
+        <div class="switch" id="other" role="group" aria-label="Версия справа"></div>
+      </div>
+      <div id="layers" class="frame"></div>
+      <input id="drag" type="range" min="0" max="100" value="50" aria-label="Доля Win32 слева">
+      <small id="hint"></small>
+    </section>
+    <details>
+      <summary>Масштаб Windows от 75% до 400% в Slint</summary>
+      <div class="details">
+        <div>
+          <p>В обычном режиме при 150% рабочая область занимает <b id="at150"></b>.
+            На ширину влияет длина подписей меню на двух языках.</p>
+          <p>До 100% содержимое масштабируется линейно. Выше 100% используется кубический корень
+            из коэффициента Windows. Например, при 150% клавиатура увеличивается примерно на 14,5%.</p>
+          <small>Данные 18 дополнительных снимков Slint из той же сборки Windows.
+            Масштаб задан программно. Все размеры указаны без рамки, в пикселях.</small>
+        </div>
+        <table aria-label="Размеры рабочей области Slint">
+          <thead><tr><th>Масштаб</th><th>DPI</th><th>Обычный</th><th>WGS84 → МСК</th></tr></thead>
+          <tbody id="scales"></tbody>
+        </table>
+      </div>
+    </details>
+    <footer>
+      <div>Размеры указаны в пикселях без рамки Windows. <span id="matches"></span><br>
+        Курсор может подсвечивать клавишу. Сглаживание текста зависит от графической библиотеки.</div>
+      <div id="links"></div>
+    </footer>
+  </div>
+</main>
+<script id="evidence" type="application/json">{}</script>
+<script>
+  const get = id => document.getElementById(id);
+  const {editions, modes, shots, scales, build} = JSON.parse(get('evidence').textContent);
+  const st = {lang: '', theme: 'system', layout: 'all', other: 'Rune'};
+  const shot = ed => shots[ed + '-' + st.theme + '-' + get('mode').value + st.lang];
+  const size = capture => capture.width + ' × ' + capture.height;
+
+  function setup() {
+    get('template').hidden = true;
+    get('report').hidden = false;
+    get('counts').textContent = Object.keys(shots).length + ' снимка · ' +
+      Object.keys(modes).length + ' режимов · 3 темы · 2 языка';
+    for (const [mode, label] of Object.entries(modes)) {
+      get('mode').add(new Option(label, mode));
+    }
+    for (const ed of editions.slice(1)) {
+      const button = document.createElement('button');
+      button.value = button.textContent = ed;
+      get('other').append(button);
+    }
+    for (const id of Object.keys(st)) {
+      for (const button of get(id).children) {
+        button.onclick = () => { st[id] = button.value; render(); };
+      }
+    }
+    let comparisons = 0, matches = 0;
+    for (const [key, capture] of Object.entries(shots)) {
+      if (key.startsWith('Win32-')) continue;
+      comparisons++;
+      const reference = shots['Win32' + key.slice(key.indexOf('-'))];
+      if (capture.width === reference.width && capture.height === reference.height) matches++;
+    }
+    get('matches').textContent = 'Точное совпадение с Win32 в ' + matches + ' из ' + comparisons + ' сравнений.';
+    get('at150').textContent = scales[144].standard.join(' × ') + ' px';
+    for (const [dpi, dims] of Object.entries(scales)) {
+      const row = get('scales').insertRow();
+      if (dpi === '144') row.className = 'chosen';
+      const values = [dpi * 100 / 96 + '%', dpi, dims.standard.join(' × '), dims.coordinates.join(' × ')];
+      for (const value of values) row.insertCell().textContent = value;
+    }
+    if (build) {
+      function link(path, label) {
+        const a = document.createElement('a');
+        a.href = 'https://github.com/' + build.repo + path;
+        a.textContent = label;
+        get('links').append(a);
+      }
+      link('/actions/runs/' + build.run, 'Сборка Windows');
+      if (build.pr) {
+        get('links').append(' · ');
+        link('/pull/' + build.pr, 'PR № ' + build.pr);
+      }
+    }
+    get('mode').onchange = render;
+    get('drag').oninput = split;
+    render();
+  }
+
+  async function inflate(img, src) {
+    const bytes = Uint8Array.from(atob(src), c => c.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const payload = await new Response(stream).arrayBuffer();
+    if (!img.isConnected) return;
+    const url = URL.createObjectURL(new Blob([payload], {type: 'image/png'}));
+    img.onload = img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+  }
+
+  function show(frame, names) {
+    // Scale the clients together, keeping any one- or two-pixel differences visible.
+    const width = Math.max(...names.map(name => shot(name).width));
+    const height = Math.max(...names.map(name => shot(name).height));
+    frame.style.width = width + 'px';
+    frame.style.aspectRatio = width + '/' + height;
+    for (const name of names) {
+      const capture = shot(name);
+      const layer = document.createElement('div');
+      layer.className = 'layer';
+      const client = document.createElement('div');
+      client.className = 'client';
+      client.style.width = 100 * capture.width / width + '%';
+      client.style.height = 100 * capture.height / height + '%';
+      const img = new Image();
+      img.alt = name + ' · ' + get('mode').selectedOptions[0].textContent + ' · ' + (st.lang ? 'EN' : 'RU');
+      Object.assign(img.style, {
+        width: 100 * capture.fullWidth / capture.width + '%',
+        height: 100 * capture.fullHeight / capture.height + '%',
+        left: -100 * capture.left / capture.width + '%',
+        top: -100 * capture.top / capture.height + '%'
+      });
+      client.append(img);
+      layer.append(client);
+      frame.append(layer);
+      inflate(img, capture.png).catch(() => {
+        client.textContent = 'Для просмотра откройте файл в современной версии Edge, Chrome, Firefox или Safari.';
+      });
+    }
+    return width;
+  }
+
+  function split() {
+    const p = get('drag').value;
+    const [left, right] = get('layers').children;
+    left.style.clipPath = 'inset(0 ' + (100 - p) + '% 0 0)';
+    right.style.clipPath = 'inset(0 0 0 ' + p + '%)';
+    get('divider').style.left = p + '%';
+  }
+
+  function render() {
+    for (const id of Object.keys(st)) {
+      for (const button of get(id).children) button.setAttribute('aria-pressed', String(button.value === st[id]));
+    }
+    const gallery = get('gallery'), frame = get('layers');
+    gallery.hidden = st.layout !== 'all';
+    get('compare').hidden = !gallery.hidden;
+    gallery.replaceChildren();
+    frame.replaceChildren();
+    if (gallery.hidden) {
+      const width = show(frame, ['Win32', st.other]);
+      const mark = document.createElement('div');
+      mark.id = 'divider';
+      frame.append(mark);
+      get('drag').style.maxWidth = width + 'px';
+      get('hint').textContent = 'Слева Win32 (' + size(shot('Win32')) + '), справа ' +
+        st.other + ' (' + size(shot(st.other)) + '). Перемещайте ползунок для сравнения.';
+      split();
+      return;
+    }
+
+    const width = Math.max(...editions.map(name => shot(name).width));
+    gallery.classList.toggle('wide', width > 350);
+    gallery.style.setProperty('--two', (2 * width + 18) + 'px');
+    gallery.style.setProperty('--four', (4 * width + 54) + 'px');
+    for (const ed of editions) {
+      const card = document.createElement('article');
+      card.innerHTML = '<div class="head"><b></b><span class="size"></span></div><div class="frame"></div>';
+      const label = card.querySelector('b');
+      label.textContent = ed;
+      if (ed === 'Win32') {
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = 'Эталон';
+        label.append(tag);
+      }
+      card.querySelector('.size').textContent = size(shot(ed)) + ' px';
+      show(card.lastElementChild, [ed]);
+      gallery.append(card);
+    }
+  }
+
+  if (shots) setup();
+</script>
+</body>
+</html>

@@ -49,7 +49,12 @@ try {
         & "$PSScriptRoot\Build-Release.ps1" -Edition $edition.Name -BinaryPath $exe -CompilerPath $CompilerPath -OutputDirectory $stage
     }
 
-    & "$PSScriptRoot\Test-EditionParity.ps1" -UiDirectory (Join-Path $stage 'ui')
+    $ui = Join-Path $stage 'ui'
+    & "$PSScriptRoot\Test-EditionParity.ps1" -UiDirectory $ui
+    # Reuse the same DPI-aware frame measurement as the parity check.
+    $frame = [RusticCalcFrame]::Measure()
+    & python scripts/build_ui_comparison.py $ui --frame (-$frame.Left) (-$frame.Top) $frame.Right $frame.Bottom
+    if ($LASTEXITCODE -ne 0) { throw 'UI comparison report failed.' }
     & "$PSScriptRoot\Verify-EditionArtifacts.ps1" -Directory $stage
     [IO.Directory]::Move($stage, $OutputDirectory)
     Write-Host "$($editions.Count) locally built editions: $OutputDirectory"
