@@ -18,7 +18,9 @@ These rules supplement AGENTS.md and apply to any assistant/provider.
   in reviewed native/rendering boundaries with documented ownership assumptions.
 - Centralize colors, text and derived metrics. Use stable IDs, not display strings.
 - No silent privilege escalation, permanent execution-policy change, HKLM writes,
-  system executable replacement, secrets in files, auto-update or telemetry.
+  system executable replacement, secrets in files, silent/automatic installation
+  or telemetry. The explicit GitHub release updater is the only permitted
+  network/verified installer launch path; it cannot run as part of calculations.
 - Do not run the real user's integration installer for tests. Use isolated test
   directories and private registry test keys; restore/clean only owned artifacts.
 - Do not weaken certificate verification or bypass denied tool permissions.

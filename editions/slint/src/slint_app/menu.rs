@@ -170,6 +170,11 @@ impl AppState {
             }
             Command::Help => self.show_help = true,
             Command::About => self.show_about = true,
+            Command::CheckUpdates => crate::updates::check(
+                crate::updates::Edition::Slint,
+                self.lang,
+                env!("CARGO_PKG_VERSION"),
+            ),
             Command::Worksheets | Command::Separator => return,
         }
         ui.invoke_focus_calculator();

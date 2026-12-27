@@ -150,6 +150,7 @@ impl App {
                 Command::Paste => platform::CMD_PASTE,
                 Command::Help => platform::CMD_HELP,
                 Command::About => platform::CMD_ABOUT,
+                Command::CheckUpdates => platform::CMD_UPDATES,
                 Command::Separator => return platform::MenuItem::separator(),
                 Command::Worksheets => {
                     return platform::MenuItem::submenu(
@@ -397,6 +398,11 @@ impl App {
             platform::CMD_PASTE => self.paste(),
             platform::CMD_HELP => self.show_help(),
             platform::CMD_ABOUT => self.show_about(),
+            platform::CMD_UPDATES => platform::updates::check(
+                platform::updates::Edition::Win32,
+                self.shared.lang,
+                env!("CARGO_PKG_VERSION"),
+            ),
             platform::CMD_EXIT => platform::destroy_window(self.hwnd),
             platform::CMD_LANG_RU => self.set_language(Lang::Ru),
             platform::CMD_LANG_EN => self.set_language(Lang::En),

@@ -396,7 +396,7 @@ impl GpuiCalc {
     pub(super) fn render_unit(
         &self,
         p: Skin,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = self.lang.text();
@@ -411,15 +411,28 @@ impl GpuiCalc {
         );
         let units = &self.units.category().units;
         let name = |i: usize| i18n::unit(self.lang, units[i].name).into();
-        let conversion = self.units.conversion_result();
-        let invalid = conversion == ConversionResult::InvalidInput;
-        let converted = match conversion {
-            ConversionResult::Empty => String::new(),
-            ConversionResult::InvalidInput => t.error_invalid_input.into(),
-            ConversionResult::Value(value) => format_number(value, self.grouping),
+        let caption = |field, label| {
+            let error = if self.units.input_field() != field {
+                match self.units.conversion_result() {
+                    ConversionResult::InvalidInput => Some(t.error_invalid_input),
+                    ConversionResult::Value(value) if !value.is_finite() => Some(t.error_overflow),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            match error {
+                Some(error) => format!("{label} — {error}"),
+                None => String::from(label),
+            }
         };
         let mut content = form(t.unit_title, category, p)
-            .child(self.render_input(InputTarget::Unit(UnitField::Value), t.from, p, cx))
+            .child(self.render_input(
+                InputTarget::Unit(UnitField::Value),
+                caption(UnitField::Value, t.from),
+                p,
+                cx,
+            ))
             .child(
                 self.combo(
                     Picker::From,
@@ -432,10 +445,11 @@ impl GpuiCalc {
                 .mt(dp(GAP)),
             )
             .child(
-                labeled(
-                    t.to,
-                    result_box(converted, invalid, 0., RESULT_H, p, window, self.slide),
+                self.render_input(
+                    InputTarget::Unit(UnitField::ConvertedValue),
+                    caption(UnitField::ConvertedValue, t.to),
                     p,
+                    cx,
                 )
                 .mt(dp(GAP_BLOCK)),
             )

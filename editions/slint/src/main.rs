@@ -14,6 +14,8 @@ mod date;
 mod png;
 mod presentation;
 mod slint_app;
+#[path = "../../../src/platform/updates.rs"]
+mod updates;
 mod viewport;
 
 slint::include_modules!();

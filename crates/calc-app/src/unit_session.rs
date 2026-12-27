@@ -1,11 +1,14 @@
 //! Pure state and typed results for unit conversion and the DCS loop helper.
 
-use crate::engine::parse_number;
+use crate::engine::{format_number, parse_number};
 use crate::units::{self, Category, CategoryId, LoopResistor};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnitField {
+    /// Value of the unit in the first selector.
     Value,
+    /// Value of the unit in the second selector. Editing it converts in reverse.
+    ConvertedValue,
     LoopVoltage,
     LoopCurrentMa,
 }
@@ -66,6 +69,9 @@ pub struct UnitSession {
     category: CategoryId,
     from: UnitIndex,
     to: UnitIndex,
+    // Only the last user-edited conversion value is authoritative. Never round
+    // and feed the computed display value back into the conversion.
+    input_field: UnitField,
     value: String,
     loop_voltage: String,
     loop_current_ma: String,
@@ -91,6 +97,7 @@ impl UnitSession {
             category,
             from: UnitIndex::new(0),
             to: UnitIndex::new(0),
+            input_field: UnitField::Value,
             value: String::new(),
             loop_voltage: "24".to_string(),
             loop_current_ma: "12".to_string(),
@@ -163,22 +170,53 @@ impl UnitSession {
         }
     }
 
+    /// The side last edited by the user. Other form fields do not change it.
+    pub fn input_field(&self) -> UnitField {
+        self.input_field
+    }
+
+    /// The raw user-entered draft; the opposite conversion field has no
+    /// separate draft. Use `conversion_text` to populate editable controls.
     pub fn text(&self, field: UnitField) -> &str {
         match field {
-            UnitField::Value => &self.value,
+            UnitField::Value | UnitField::ConvertedValue if field == self.input_field => {
+                &self.value
+            }
+            UnitField::Value | UnitField::ConvertedValue => "",
             UnitField::LoopVoltage => &self.loop_voltage,
             UnitField::LoopCurrentMa => &self.loop_current_ma,
         }
     }
 
+    /// Accept a user edit, not a notification caused by rendering the result.
     pub fn set_text(&mut self, field: UnitField, value: String) {
-        *match field {
-            UnitField::Value => &mut self.value,
-            UnitField::LoopVoltage => &mut self.loop_voltage,
-            UnitField::LoopCurrentMa => &mut self.loop_current_ma,
-        } = value;
+        match field {
+            UnitField::Value | UnitField::ConvertedValue => {
+                self.input_field = field;
+                self.value = value;
+            }
+            UnitField::LoopVoltage => self.loop_voltage = value,
+            UnitField::LoopCurrentMa => self.loop_current_ma = value,
+        }
     }
 
+    /// The raw input on the authoritative side or formatted output on the
+    /// opposite side. On invalid input or overflow the output is blank; use
+    /// `conversion_result` for error reporting without inserting error text
+    /// into a numeric editor.
+    pub fn conversion_text(&self, field: UnitField, grouping: bool) -> String {
+        if field == self.input_field
+            || !matches!(field, UnitField::Value | UnitField::ConvertedValue)
+        {
+            return self.text(field).to_owned();
+        }
+        match self.conversion_result() {
+            ConversionResult::Value(value) if value.is_finite() => format_number(value, grouping),
+            _ => String::new(),
+        }
+    }
+
+    /// The numeric result opposite the last user-edited field.
     pub fn conversion_result(&self) -> ConversionResult {
         let value = match parse_number(&self.value) {
             Some(value) if value.is_finite() => value,
@@ -186,10 +224,15 @@ impl UnitSession {
             _ => return ConversionResult::InvalidInput,
         };
         let category = self.category();
+        let (source, target) = match self.input_field {
+            UnitField::Value => (self.from, self.to),
+            UnitField::ConvertedValue => (self.to, self.from),
+            _ => unreachable!("only numeric conversion fields can become input"),
+        };
         ConversionResult::Value(units::convert(
             value,
-            &category.units[self.from.get()],
-            &category.units[self.to.get()],
+            &category.units[source.get()],
+            &category.units[target.get()],
         ))
     }
 
@@ -264,6 +307,152 @@ mod tests {
         assert_eq!(session.from_index(), UnitIndex::new(0));
         assert_eq!(session.to_index(), UnitIndex::new(0));
         assert_eq!(session.text(UnitField::Value), "32");
+    }
+
+    #[test]
+    fn both_fields_are_editable_and_the_last_edit_drives_affine_conversion() {
+        let mut session = UnitSession::new();
+        session.select_category(CategoryId::Temperature).unwrap();
+        session.select_from(UnitIndex::new(0)).unwrap();
+        session.select_to(UnitIndex::new(1)).unwrap();
+        assert_eq!(session.input_field(), UnitField::Value);
+        session.set_text(UnitField::Value, "100,0".into());
+        assert_eq!(session.conversion_text(UnitField::Value, true), "100,0");
+        assert_eq!(
+            session.conversion_text(UnitField::ConvertedValue, false),
+            "212"
+        );
+        session.set_text(UnitField::ConvertedValue, "32,0".into());
+        assert_eq!(session.input_field(), UnitField::ConvertedValue);
+        assert_eq!(session.conversion_result(), ConversionResult::Value(0.0));
+        assert_eq!(session.conversion_text(UnitField::Value, true), "0");
+        assert_eq!(
+            session.conversion_text(UnitField::ConvertedValue, false),
+            "32,0"
+        );
+        session.set_text(UnitField::Value, "-40".into());
+        assert_eq!(session.input_field(), UnitField::Value);
+        let derived =
+            parse_number(&session.conversion_text(UnitField::ConvertedValue, false)).unwrap();
+        assert!((derived + 40.0).abs() < 1e-12);
+        assert_eq!(session.conversion_text(UnitField::Value, false), "-40");
+    }
+
+    #[test]
+    fn reverse_dcs_conversion_is_independent_of_loop_resistor_fields() {
+        let mut session = UnitSession::new();
+        session.select_category(CategoryId::DcsSignals).unwrap();
+        session.select_from(UnitIndex::new(0)).unwrap();
+        session.select_to(UnitIndex::new(1)).unwrap();
+        session.set_text(UnitField::ConvertedValue, "12".into());
+        assert_eq!(session.conversion_result(), ConversionResult::Value(50.0));
+        assert_eq!(session.conversion_text(UnitField::Value, false), "50");
+        session.set_text(UnitField::LoopVoltage, "48".into());
+        session.set_text(UnitField::LoopCurrentMa, "24".into());
+        assert_eq!(session.input_field(), UnitField::ConvertedValue);
+        assert_eq!(session.conversion_result(), ConversionResult::Value(50.0));
+        assert_eq!(
+            session.dcs_loop_result().unwrap().unwrap().resistance,
+            2000.0
+        );
+    }
+
+    #[test]
+    fn reverse_draft_survives_selector_changes_and_invalid_text_clears_derived_field() {
+        let mut session = UnitSession::new();
+        session.select_category(CategoryId::Temperature).unwrap();
+        session.select_to(UnitIndex::new(1)).unwrap();
+        session.set_text(UnitField::ConvertedValue, "32.".into());
+        session.select_from(UnitIndex::new(2)).unwrap();
+        assert_eq!(session.input_field(), UnitField::ConvertedValue);
+        assert_eq!(
+            session.conversion_text(UnitField::ConvertedValue, true),
+            "32."
+        );
+        assert_eq!(session.conversion_text(UnitField::Value, false), "273,15");
+        session.select_category(CategoryId::Angle).unwrap();
+        assert_eq!(
+            session.conversion_text(UnitField::ConvertedValue, false),
+            "32."
+        );
+        assert_eq!(session.conversion_text(UnitField::Value, false), "32");
+        for (text, expected) in [
+            ("", ConversionResult::Empty),
+            (" ", ConversionResult::Empty),
+            ("−", ConversionResult::InvalidInput),
+            ("abc", ConversionResult::InvalidInput),
+            ("NaN", ConversionResult::InvalidInput),
+        ] {
+            session.set_text(UnitField::ConvertedValue, text.into());
+            assert_eq!(session.conversion_result(), expected);
+            assert_eq!(session.conversion_text(UnitField::Value, true), "");
+            assert_eq!(
+                session.conversion_text(UnitField::ConvertedValue, true),
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn overflow_clears_the_derived_editor_in_both_directions() {
+        let mut session = UnitSession::new();
+        session.select_category(CategoryId::Length).unwrap();
+        // Angstrom and kilometer have vastly different scale factors.
+        session.select_from(UnitIndex::new(0)).unwrap();
+        session.select_to(UnitIndex::new(6)).unwrap();
+        session.set_text(UnitField::ConvertedValue, "1e308".into());
+        assert_eq!(
+            session.conversion_result(),
+            ConversionResult::Value(f64::INFINITY)
+        );
+        assert_eq!(session.conversion_text(UnitField::Value, false), "");
+        assert_eq!(
+            session.conversion_text(UnitField::ConvertedValue, false),
+            "1e308"
+        );
+        session.select_from(UnitIndex::new(6)).unwrap();
+        session.select_to(UnitIndex::new(0)).unwrap();
+        session.set_text(UnitField::Value, "1e308".into());
+        assert_eq!(
+            session.conversion_result(),
+            ConversionResult::Value(f64::INFINITY)
+        );
+        assert_eq!(
+            session.conversion_text(UnitField::ConvertedValue, false),
+            ""
+        );
+    }
+
+    #[test]
+    fn every_category_uses_the_same_table_in_both_directions() {
+        let mut session = UnitSession::new();
+        for category in units::categories() {
+            session.select_category(category.id).unwrap();
+            for (from, source) in category.units.iter().enumerate() {
+                for (to, target) in category.units.iter().enumerate() {
+                    session.select_from(UnitIndex::new(from)).unwrap();
+                    session.select_to(UnitIndex::new(to)).unwrap();
+                    session.set_text(UnitField::Value, "12,5".into());
+                    assert_eq!(
+                        session.conversion_result(),
+                        ConversionResult::Value(units::convert(12.5, source, target)),
+                        "{:?}: {} to {}",
+                        category.id,
+                        source.name,
+                        target.name,
+                    );
+                    session.set_text(UnitField::ConvertedValue, "12,5".into());
+                    assert_eq!(
+                        session.conversion_result(),
+                        ConversionResult::Value(units::convert(12.5, target, source)),
+                        "{:?}: {} to {}",
+                        category.id,
+                        target.name,
+                        source.name,
+                    );
+                }
+            }
+        }
     }
 
     #[test]

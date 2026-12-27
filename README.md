@@ -43,6 +43,15 @@ The table lists the output names of the current source tree. The Rune edition is
 `SHA256SUMS-Editions.txt` identifies the files in each bundle. Older Win32-only
 releases have a separate `SHA256SUMS.txt`.
 
+In any edition, choose **Help → Check for updates…** (in Russian:
+**Справка → Проверить обновления…**). The check is explicit, runs in the
+background, compares the current version with the latest stable GitHub release,
+and offers only the matching edition and package. Download requires confirmation;
+the updater checks the release SHA-256, preserves the Windows internet-origin
+mark and saves the file under the current user’s local application data before
+offering to launch the downloaded EXE or installer. It does not silently replace portable binaries, force close
+other applications, or run on startup. Calculations remain offline.
+
 The binaries are currently **unsigned**: Windows SmartScreen may display a warning.
 Verify the download source and SHA-256. Do not disable security software globally.
 
@@ -63,7 +72,9 @@ engine independent, and discuss any dependency changes before implementation.
 ## Features
 
 - Standard, scientific, programmer and statistics calculators.
-- Unit/process/DCS conversion, date calculations and four worksheets.
+- Bidirectional unit/process/DCS conversion: edit either value field; the last
+  edited field is the input and the other is calculated immediately.
+- Date calculations and four worksheets.
 - 64-bit programmer mode with fixed two-row bit layout.
 - Mortgage, vehicle lease, MPG and L/100 km worksheets, including inverse targets.
 - DCS loop-resistor helper with E24 suggestion and power estimate.

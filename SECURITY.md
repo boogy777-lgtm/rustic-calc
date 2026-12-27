@@ -7,9 +7,16 @@ public issue. For ordinary bugs use the issue tracker.
 Only the latest published Windows x64 release is maintained. Linux/macOS builds
 and native x86/ARM64 artifacts are not currently released or supported.
 
-The app has no telemetry, network updater or downloaded runtime resources.
-Official release artifacts are currently unsigned; verify their GitHub origin
-and SHA-256. Unsigned does not mean SmartScreen/reputation warnings can be ignored.
+The app has no telemetry or downloaded calculation resources. The explicitly
+invoked Help-menu updater checks only this repository's stable GitHub Releases,
+validates the matched asset against the release SHA-256 manifest, and requires
+user confirmation before download and launch. It preserves the internet-origin
+mark on the verified executable (fails closed if the file system cannot store it)
+and uses the normal Windows open operation. It does not silently install,
+modify the current executable, disable Windows security checks or run at startup.
+Official release artifacts are currently unsigned; SHA-256 checks consistency
+with the published manifest, not independently signed publisher identity.
+Unsigned does not mean SmartScreen/reputation warnings can be ignored.
 
 Optional CMD integration writes only a reversible current-user AutoRun hook and
 user-local files. It must never replace System32 files or change HKLM/persistent

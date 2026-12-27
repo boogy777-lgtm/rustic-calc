@@ -18,6 +18,7 @@ const ID_TO: u16 = 202;
 const ID_INPUT: u16 = 203;
 const ID_LOOP_VOLTAGE: u16 = 204;
 const ID_LOOP_CURRENT: u16 = 205;
+const ID_RESULT: u16 = 206;
 
 struct Layout {
     title: Rect,
@@ -53,12 +54,7 @@ fn layout(shared: &Shared) -> Layout {
     let from_combo = stack.take(s(metrics::FIELD_H));
 
     let to_y = from_combo.bottom() + s(metrics::GAP_BLOCK);
-    let to_label = Rect::new(
-        content.x,
-        to_y,
-        s(metrics::FORM_COL_W),
-        s(metrics::FIELD_LABEL_H),
-    );
+    let to_label = Rect::new(content.x, to_y, content.w, s(metrics::FIELD_LABEL_H));
     let result = Rect::new(
         content.x,
         to_y + s(metrics::FIELD_LABEL_H + metrics::GAP_HAIRLINE),
@@ -162,6 +158,8 @@ pub struct UnitView {
     from_combo: HWND,
     to_combo: HWND,
     input_edit: HWND,
+    result_edit: HWND,
+    last_grouping: bool,
     voltage_edit: HWND,
     current_edit: HWND,
 }
@@ -174,6 +172,8 @@ impl UnitView {
             from_combo: std::ptr::null_mut(),
             to_combo: std::ptr::null_mut(),
             input_edit: std::ptr::null_mut(),
+            result_edit: std::ptr::null_mut(),
+            last_grouping: false,
             voltage_edit: std::ptr::null_mut(),
             current_edit: std::ptr::null_mut(),
         }
@@ -219,11 +219,26 @@ impl UnitView {
             .iter()
             .map(|u| i18n::unit(shared.lang, u.name))
             .collect();
+        self.last_grouping = shared.grouping;
+        self.input_edit = shared.edit(
+            ID_INPUT,
+            l.input,
+            &self
+                .session
+                .conversion_text(UnitField::Value, shared.grouping),
+        );
         self.from_combo = shared.combo(
             ID_FROM,
             l.from_combo,
             &from_items,
             self.session.from_index().get().min(unit_count - 1),
+        );
+        self.result_edit = shared.edit(
+            ID_RESULT,
+            l.result,
+            &self
+                .session
+                .conversion_text(UnitField::ConvertedValue, shared.grouping),
         );
         self.to_combo = shared.combo(
             ID_TO,
@@ -231,7 +246,6 @@ impl UnitView {
             &from_items,
             self.session.to_index().get().min(unit_count - 1),
         );
-        self.input_edit = shared.edit(ID_INPUT, l.input, self.session.text(UnitField::Value));
         self.voltage_edit = shared.edit(
             ID_LOOP_VOLTAGE,
             ll.voltage_edit,
@@ -251,7 +265,10 @@ impl UnitView {
             platform::get_text(self.current_edit),
         );
         self.sync_loop_visibility();
-        platform::set_focus(self.input_edit);
+        platform::set_focus(match self.session.input_field() {
+            UnitField::ConvertedValue => self.result_edit,
+            _ => self.input_edit,
+        });
     }
 
     fn destroy_controls(&mut self) {
@@ -260,6 +277,7 @@ impl UnitView {
             self.from_combo,
             self.to_combo,
             self.input_edit,
+            self.result_edit,
             self.voltage_edit,
             self.current_edit,
         ] {
@@ -269,6 +287,7 @@ impl UnitView {
         self.from_combo = std::ptr::null_mut();
         self.to_combo = std::ptr::null_mut();
         self.input_edit = std::ptr::null_mut();
+        self.result_edit = std::ptr::null_mut();
         self.voltage_edit = std::ptr::null_mut();
         self.current_edit = std::ptr::null_mut();
     }
@@ -290,6 +309,23 @@ impl UnitView {
         platform::combo_select(self.to_combo, self.session.to_index().get());
     }
 
+    /// Only write the derived field. The native caret, selection and raw draft
+    /// in the edited field must survive conversion and selector changes.
+    fn sync_conversion(&mut self, shared: &Shared) {
+        self.last_grouping = shared.grouping;
+        let (field, control) = match self.session.input_field() {
+            UnitField::ConvertedValue => (UnitField::Value, self.input_edit),
+            _ => (UnitField::ConvertedValue, self.result_edit),
+        };
+        if !control.is_null() {
+            let text = self.session.conversion_text(field, shared.grouping);
+            if platform::get_text(control) != text {
+                // The platform helper suppresses synchronous EN_CHANGE/EN_UPDATE.
+                platform::set_text(control, &text);
+            }
+        }
+    }
+
     fn move_controls(&self, shared: &Shared) {
         let l = layout(shared);
         let ll = loop_layout(shared, &l);
@@ -299,6 +335,7 @@ impl UnitView {
             (self.from_combo, l.from_combo, combo_h),
             (self.to_combo, l.to_combo, combo_h),
             (self.input_edit, l.input, l.input.h),
+            (self.result_edit, l.result, l.result.h),
             (self.voltage_edit, ll.voltage_edit, ll.voltage_edit.h),
             (self.current_edit, ll.current_edit, ll.current_edit.h),
         ] {
@@ -348,20 +385,30 @@ impl View for UnitView {
         let l = layout(shared);
         let t = shared.text();
         ui.heading(l.title, t.unit_title);
-        ui.form_label(l.from_label, t.from);
-        ui.form_label(l.to_label, t.to);
-        let conversion = self.session.conversion_result();
-        let invalid_input = conversion == ConversionResult::InvalidInput;
-        let result = match conversion {
-            ConversionResult::Value(value) => format_number(value, shared.grouping),
-            ConversionResult::Empty | ConversionResult::InvalidInput => String::new(),
+        if self.last_grouping != shared.grouping {
+            self.sync_conversion(shared);
+        }
+        let error = match self.session.conversion_result() {
+            ConversionResult::InvalidInput => Some(t.error_invalid_input),
+            ConversionResult::Value(value) if !value.is_finite() => Some(t.error_overflow),
+            _ => None,
         };
-        let result_text = if invalid_input {
-            t.error_invalid_input
-        } else {
-            &result
-        };
-        ui.result_box(l.result, result_text, invalid_input);
+        for (field, label, caption) in [
+            (UnitField::Value, l.from_label, t.from),
+            (UnitField::ConvertedValue, l.to_label, t.to),
+        ] {
+            if let Some(error) = error.filter(|_| field != self.session.input_field()) {
+                ui.text(
+                    label,
+                    &format!("{caption} — {error}"),
+                    ui.fonts.body,
+                    ui.palette.error,
+                    TextAlign::Left,
+                );
+            } else {
+                ui.form_label(label, caption);
+            }
+        }
 
         if self.is_dcs() {
             let ll = loop_layout(shared, &l);
@@ -435,23 +482,35 @@ impl View for UnitView {
                 }
                 self.refill_units(shared);
                 self.sync_loop_visibility();
+                self.sync_conversion(shared);
                 true
             }
             ID_FROM if u32::from(code) == CBN_SELCHANGE => {
                 let _ = self
                     .session
                     .select_from(UnitIndex::new(platform::combo_selected(self.from_combo)));
+                self.sync_conversion(shared);
                 true
             }
             ID_TO if u32::from(code) == CBN_SELCHANGE => {
                 let _ = self
                     .session
                     .select_to(UnitIndex::new(platform::combo_selected(self.to_combo)));
+                self.sync_conversion(shared);
                 true
             }
             ID_INPUT if !self.input_edit.is_null() && u32::from(code) == EN_CHANGE => {
                 self.session
                     .set_text(UnitField::Value, platform::get_text(self.input_edit));
+                self.sync_conversion(shared);
+                true
+            }
+            ID_RESULT if !self.result_edit.is_null() && u32::from(code) == EN_CHANGE => {
+                self.session.set_text(
+                    UnitField::ConvertedValue,
+                    platform::get_text(self.result_edit),
+                );
+                self.sync_conversion(shared);
                 true
             }
             ID_LOOP_VOLTAGE if !self.voltage_edit.is_null() && u32::from(code) == EN_CHANGE => {
@@ -475,7 +534,12 @@ impl View for UnitView {
     fn command_rect(&self, id: u16, shared: &Shared) -> Option<Rect> {
         let l = layout(shared);
         match id {
-            ID_INPUT | ID_FROM | ID_TO => Some(l.result),
+            ID_INPUT | ID_RESULT | ID_FROM | ID_TO => Some(Rect::new(
+                l.from_label.x,
+                l.from_label.y,
+                l.from_label.w,
+                l.to_combo.bottom() - l.from_label.y,
+            )),
             ID_LOOP_VOLTAGE | ID_LOOP_CURRENT if self.is_dcs() => {
                 let ll = loop_layout(shared, &l);
                 Some(Rect::new(
@@ -491,8 +555,10 @@ impl View for UnitView {
 
     fn display(&self, _shared: &Shared) -> String {
         match self.session.conversion_result() {
-            ConversionResult::Value(value) => format_number(value, _shared.grouping),
-            ConversionResult::Empty | ConversionResult::InvalidInput => String::new(),
+            ConversionResult::Value(value) if value.is_finite() => {
+                format_number(value, _shared.grouping)
+            }
+            _ => String::new(),
         }
     }
 }
@@ -514,6 +580,81 @@ mod layout_tests {
         let dcs_id = view.session.categories()[dcs].id;
         view.session.select_category(dcs_id).unwrap();
         assert!(view.is_dcs());
+    }
+
+    #[test]
+    fn native_editors_convert_both_ways_and_retain_reverse_draft_on_recreation() {
+        use crate::{i18n::Lang, ui::Fonts};
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        // Hidden test-owned parent, no use of clipboard or global input events.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                windows_sys::w!("Unit conversion lifecycle test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                1000,
+                700,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        struct Parent(HWND);
+        impl Drop for Parent {
+            fn drop(&mut self) {
+                platform::destroy_window(self.0);
+            }
+        }
+        let _parent = Parent(hwnd);
+        let mut shared = Shared::new();
+        let mut fonts = Fonts::new(96);
+        shared.attach(hwnd, 96, fonts.body);
+        shared.client = Rect::new(0, 0, shared.s(901.0), shared.s(480.0));
+        let mut view = UnitView::new();
+        view.session
+            .select_category(CategoryId::Temperature)
+            .unwrap();
+        view.session.select_to(UnitIndex::new(1)).unwrap();
+        view.on_enter(&mut shared);
+        assert!(!view.input_edit.is_null());
+        assert!(!view.result_edit.is_null());
+        // Synthetic EN_CHANGE after writing the native field.
+        platform::set_text(view.input_edit, "100,0");
+        assert!(view.command(ID_INPUT, EN_CHANGE as u16, &mut shared));
+        assert_eq!(platform::get_text(view.input_edit), "100,0");
+        assert_eq!(platform::get_text(view.result_edit), "212");
+        platform::set_text(view.result_edit, "32,0");
+        assert!(view.command(ID_RESULT, EN_CHANGE as u16, &mut shared));
+        assert_eq!(platform::get_text(view.input_edit), "0");
+        assert_eq!(platform::get_text(view.result_edit), "32,0");
+        assert_eq!(view.session.input_field(), UnitField::ConvertedValue);
+
+        for (dpi, lang) in [
+            (144, Lang::En),
+            (192, Lang::Ru),
+            (72, Lang::En),
+            (96, Lang::Ru),
+        ] {
+            view.on_exit(&mut shared);
+            assert!(view.input_edit.is_null() && view.result_edit.is_null());
+            fonts = Fonts::new(dpi);
+            shared.attach(hwnd, dpi, fonts.body);
+            shared.lang = lang;
+            shared.client = Rect::new(0, 0, shared.s(901.0), shared.s(480.0));
+            view.on_enter(&mut shared);
+            assert_eq!(platform::get_text(view.input_edit), "0");
+            assert_eq!(platform::get_text(view.result_edit), "32,0");
+        }
+        platform::set_text(view.result_edit, "-");
+        assert!(view.command(ID_RESULT, EN_CHANGE as u16, &mut shared));
+        assert_eq!(platform::get_text(view.input_edit), "");
+        assert_eq!(platform::get_text(view.result_edit), "-");
+        view.on_exit(&mut shared);
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub(super) struct Forms {
     coordinates: CoordinateSession,
     editors: Vec<(Field, TextEdit)>,
     last_editor: Option<usize>,
+    grouping: bool,
     open: Option<&'static str>,
     help: bool,
 }
@@ -47,6 +48,7 @@ impl Forms {
         // a mode switch or a change of solve target has hidden the field.
         let unit_fields = [
             UnitField::Value,
+            UnitField::ConvertedValue,
             UnitField::LoopVoltage,
             UnitField::LoopCurrentMa,
         ];
@@ -90,6 +92,7 @@ impl Forms {
             coordinates,
             editors,
             last_editor: None,
+            grouping: super::classic::DEFAULT_GROUPING,
             open: None,
             help: false,
         }
@@ -106,7 +109,12 @@ impl Forms {
         let (field, editor) = &self.editors[slot];
         let value = editor.text.clone();
         match *field {
-            Field::Unit(id) => self.units.set_text(id, value),
+            Field::Unit(id) => {
+                self.units.set_text(id, value);
+                if matches!(id, UnitField::Value | UnitField::ConvertedValue) {
+                    self.sync_unit_editor();
+                }
+            }
             Field::Date(id) => self.date.set_text(id, value),
             Field::Sheet(i, id) => {
                 self.sheets[i].set_text(id, value);
@@ -114,6 +122,27 @@ impl Forms {
             Field::Coordinate(id) => self.coordinates.set_text(id, value),
             Field::Definition => self.coordinates.set_definition(value),
         }
+    }
+
+    fn sync_unit_editor(&mut self) {
+        let opposite = if self.units.input_field() == UnitField::Value {
+            UnitField::ConvertedValue
+        } else {
+            UnitField::Value
+        };
+        let value = self.units.conversion_text(opposite, self.grouping);
+        let slot = self.slot(Field::Unit(opposite));
+        let editor = &mut self.editors[slot].1;
+        // Replace only the derived editor; the source's native undo/caret/IME
+        // remain intact. This is a state update, not an input event.
+        if editor.text != value {
+            editor.replace_text(&value);
+        }
+    }
+
+    pub(super) fn set_grouping(&mut self, grouping: bool) {
+        self.grouping = grouping;
+        self.sync_unit_editor();
     }
 
     fn load_definition(&mut self) {
@@ -178,7 +207,8 @@ impl Forms {
         }
         let visible = |field: Field| match (mode, field) {
             (Mode::UnitConversion, Field::Unit(id)) => {
-                id == UnitField::Value || self.units.category_id() == CategoryId::DcsSignals
+                matches!(id, UnitField::Value | UnitField::ConvertedValue)
+                    || self.units.category_id() == CategoryId::DcsSignals
             }
             (Mode::DateCalculation, Field::Date(id)) => match id {
                 DateField::From => true,
@@ -208,7 +238,9 @@ impl Forms {
     pub(super) fn result_text(&self, mode: Mode, lang: Lang, grouping: bool) -> String {
         match mode {
             Mode::UnitConversion => match self.units.conversion_result() {
-                ConversionResult::Value(value) => format_number(value, grouping),
+                ConversionResult::Value(value) if value.is_finite() => {
+                    format_number(value, grouping)
+                }
                 _ => String::new(),
             },
             Mode::DateCalculation => match self.date.result() {
@@ -252,7 +284,11 @@ impl Forms {
         } else {
             input
                 .single_line()
-                .h(FIELD_H)
+                .h(if field == Field::Unit(UnitField::ConvertedValue) {
+                    RESULT_H
+                } else {
+                    FIELD_H
+                })
                 .on_submit(|s: &mut State, _| s.apply(Action::Calculate))
         }
     }
@@ -397,6 +433,7 @@ impl Forms {
             |forms, i| {
                 let id = forms.units.categories()[i].id;
                 let _ = forms.units.select_category(id);
+                forms.sync_unit_editor();
             },
         );
         let names = units
@@ -411,18 +448,31 @@ impl Forms {
             names.clone(),
             |forms, i| {
                 let _ = forms.units.select_from(UnitIndex::new(i));
+                forms.sync_unit_editor();
             },
         );
         let to = self.picker(ui, "unit-to", units.to_index().get(), names, |forms, i| {
             let _ = forms.units.select_to(UnitIndex::new(i));
+            forms.sync_unit_editor();
         });
 
-        let invalid = units.conversion_result() == ConversionResult::InvalidInput;
-        let value = if invalid {
-            t.error_invalid_input.to_owned()
-        } else {
-            self.result_text(Mode::UnitConversion, lang, grouping)
+        let caption = |field, label: &str| {
+            let error = if units.input_field() != field {
+                match units.conversion_result() {
+                    ConversionResult::InvalidInput => Some(t.error_invalid_input),
+                    ConversionResult::Value(value) if !value.is_finite() => Some(t.error_overflow),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            match error {
+                Some(error) => format!("{label} — {error}"),
+                None => label.to_owned(),
+            }
         };
+        let from_caption = caption(UnitField::Value, t.from);
+        let to_caption = caption(UnitField::ConvertedValue, t.to);
         let mut body = col()
             .w_full()
             .gap(GAP_SECTION)
@@ -435,7 +485,7 @@ impl Forms {
                             .gap(GAP)
                             .child(labeled(
                                 ui,
-                                t.from,
+                                &from_caption,
                                 self.editor(Field::Unit(UnitField::Value), t.from, ui),
                             ))
                             .child(from),
@@ -445,8 +495,8 @@ impl Forms {
                             .gap(GAP)
                             .child(labeled(
                                 ui,
-                                t.to,
-                                answer(ui, "unit-result", value, invalid, 0.0),
+                                &to_caption,
+                                self.editor(Field::Unit(UnitField::ConvertedValue), t.to, ui),
                             ))
                             .child(to),
                     ),
@@ -1028,6 +1078,40 @@ mod tests {
     }
 
     #[test]
+    fn editing_either_unit_input_updates_the_opposite_editor() {
+        let mut rt = start(Mode::UnitConversion);
+        rt.update(|s, _| {
+            let forms = &mut s.forms;
+            forms
+                .units
+                .select_category(CategoryId::Temperature)
+                .unwrap();
+            forms.units.select_from(UnitIndex::new(1)).unwrap();
+            forms.units.select_to(UnitIndex::new(0)).unwrap();
+            forms.sync_unit_editor();
+        });
+        rt.frame(0.0);
+        rt.click("field-Unit(Value)");
+        key(&mut rt, Key::Text("32".into()));
+        let to = rt.state.forms.slot(Field::Unit(UnitField::ConvertedValue));
+        let from = rt.state.forms.slot(Field::Unit(UnitField::Value));
+        assert_eq!(rt.state.forms.editors[to].1.text, "0");
+        rt.click("field-Unit(ConvertedValue)");
+        rt.update(|s, _| s.forms.editors[to].1.set_selection(0, 1));
+        key(&mut rt, Key::Text("100,0".into()));
+        assert_eq!(
+            rt.state.forms.units.input_field(),
+            UnitField::ConvertedValue
+        );
+        assert_eq!(rt.state.forms.editors[to].1.text, "100,0");
+        assert_eq!(rt.state.forms.editors[from].1.text, "212");
+        rt.update(|s, _| s.forms.editors[to].1.set_selection(0, 5));
+        key(&mut rt, Key::Text("-".into()));
+        assert_eq!(rt.state.forms.editors[to].1.text, "-");
+        assert_eq!(rt.state.forms.editors[from].1.text, "");
+    }
+
+    #[test]
     fn dcs_percent_and_loop_helper_update_separately() {
         let mut rt = start(Mode::UnitConversion);
         rt.click("category");
@@ -1052,7 +1136,7 @@ mod tests {
         let units = &rt.state.forms.units;
         assert_eq!(units.conversion_result(), ConversionResult::Value(12.0));
         assert_eq!(units.dcs_loop_result().unwrap().unwrap().resistance, 2000.0);
-        assert!(rt.find("unit-result").is_some());
+        assert!(rt.find("field-Unit(ConvertedValue)").is_some());
         assert!(rt.find("form-result").is_some());
     }
 

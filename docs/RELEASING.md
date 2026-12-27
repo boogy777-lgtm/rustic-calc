@@ -65,6 +65,11 @@ commands. Uninstalling another edition leaves that mapping intact.
 binary and export its matching `THIRD-PARTY-NOTICES-<Edition>.txt`. Packaging
 refuses to replace existing artifacts unless explicitly asked with `-Overwrite`.
 The tag workflow, not the local edition script, controls publication.
+The update command depends on the stable `vMAJOR.MINOR.PATCH` tag,
+edition-specific names listed above, and `SHA256SUMS-Editions.txt`. Do not
+substitute a different edition or omit checksums; the updater must fail closed
+if the declared matching asset cannot be verified. Releases remain unsigned;
+the updater does not suppress Windows security prompts.
 The four-edition CI gate runs for pull requests and pushes to `main`, as well
 as release tags. Manual dispatch accepts `build_editions: true`. It runs the
 side-by-side installer test on a disposable runner if all four builds pass.

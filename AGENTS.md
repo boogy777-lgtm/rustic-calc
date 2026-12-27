@@ -36,8 +36,12 @@
 - Apply `src/ui/content_scale.rs` once to content (linear through 100%, cube
   root above 100%). Keep DP and physical PX distinct. Native Windows
   measurements/suggested rectangles are already PX.
-- Calculators: no update downloader, telemetry, network calls, shell execution
-  or registry writes. Distributed builds: no `target-cpu=native`.
+- Calculations: no telemetry, network calls, shell execution or registry writes.
+  The explicit Help-menu updater is the sole network exception: only this
+  repository's stable GitHub Releases, matching edition/package, bounded
+  download and SHA-256 verification, no automatic or silent install. It must
+  remain outside the calculation core and require confirmation before launch.
+  Distributed builds: no `target-cpu=native`.
 - Registry integration: opt-in per-user installer/command helper only; no
   System32 replacement, HKLM changes or persistent PATH rewrites.
 - Git: no original executables, resource dumps, decompiled code, credentials,

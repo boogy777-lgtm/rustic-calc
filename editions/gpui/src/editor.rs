@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct InputLayout {
-    pub(super) lines: [Option<PaintedLine>; 28],
+    pub(super) lines: [Option<PaintedLine>; 29],
 }
 
 /// Painting, mouse hits and IME positions must use the same scrolled origin.
@@ -160,7 +160,7 @@ fn shape_input(
 pub(super) fn input_editor(
     view: gpui::Entity<GpuiCalc>,
     target: InputTarget,
-    label: &'static str,
+    label: gpui::SharedString,
     text: &str,
     selection: &Selection,
     marked_range: Option<Range<usize>>,
@@ -309,6 +309,8 @@ pub(super) fn input_editor(
                 .w_full()
                 .h(dp(if target == InputTarget::CoordinateDefinition {
                     metrics::COORDINATE_EDITOR_H
+                } else if target == InputTarget::Unit(UnitField::ConvertedValue) {
+                    metrics::RESULT_H
                 } else {
                     metrics::FIELD_H
                 }))

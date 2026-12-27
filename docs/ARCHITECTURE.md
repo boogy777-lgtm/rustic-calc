@@ -20,7 +20,7 @@ This is a source-level application architecture, not a stable binary plugin ABI.
 | `rustic-calc-app::{unit_session,worksheet,coordinate_session}` | Editable drafts, typed choices, validation and numerical results | Window handles or toolkit-specific models |
 | `rustic-calc-app::startup` / `i18n` | CLI parsing, locale and theme choices, RU/EN strings | Opening windows, selecting a native palette, writing screenshots |
 | ui | Canvas, reusable widgets, DPI, metrics, palette | Financial formulas or mode dispatch |
-| platform | Native resources, controls, menus, clipboard, screenshots | Domain formulas or view-specific values |
+| platform | Native resources, controls, menus, clipboard, screenshots, explicit release update adapter | Domain formulas or view-specific values |
 | views | Local view model, field synchronization, actions and layout | New unsafe FFI or registry/network integration |
 | app | Active mode, theme/locale, global commands and lifecycle | A second copy of the math engine |
 
@@ -111,6 +111,18 @@ Later layouts use the actual viewport, including manual resizing.
 Switches between equal-size forms keep the current window size.
 
 ## State and lifetime
+
+Unit conversion keeps a single authoritative raw draft and its last-edited
+field in `UnitSession`. Both value controls are editable; adapter refreshes
+must update only the opposite field and must not generate another user edit.
+Unit selection, locale, grouping, and layout changes retain the authoritative
+draft. Empty/invalid input clears the calculated field rather than becoming zero.
+
+The four adapters compile the same Windows-only release updater from
+`src/platform/updates.rs`. The user invokes the shared Help menu command;
+the worker owns network I/O, hash verification, and explicit confirmation.
+This boundary is independent of `calc-app`; normal calculations and screenshot
+runs do not access the network.
 
 Views are cached by `ViewManager`; native children are created on entry and
 destroyed on exit/DPI rebuild. EN_CHANGE must synchronize text immediately so
