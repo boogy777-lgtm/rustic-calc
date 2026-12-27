@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Unit conversion in all four editions accepts edits in either value field,
+  with the last edited field driving the conversion.
+- Added a shared, opt-in GitHub Releases update check from Help, with matching
+  edition/package selection, SHA-256 verification and explicit launch confirmation.
+
 - Matched the scientific and programmer window widths. The two programmer
   selectors now share a column as wide as two keys. Changing window width
   slides the numeric keypad with the right edge when Windows animations are on.

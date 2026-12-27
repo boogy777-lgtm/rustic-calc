@@ -135,6 +135,11 @@ impl GpuiCalc {
                 drop(window.prompt(gpui::PromptLevel::Info, title, Some(body), &["OK"], cx));
             }
             Command::Worksheets => self.open_menu(0, true, true, cx),
+            Command::CheckUpdates => crate::updates::check(
+                crate::updates::Edition::Gpui,
+                self.lang,
+                env!("CARGO_PKG_VERSION"),
+            ),
             Command::Separator => {}
         }
         cx.notify();

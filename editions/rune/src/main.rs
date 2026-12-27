@@ -9,6 +9,8 @@ mod content_scale;
 mod forms;
 mod menu;
 mod platform;
+#[path = "../../../src/platform/updates.rs"]
+mod updates;
 mod widgets;
 mod window;
 

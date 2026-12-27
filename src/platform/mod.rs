@@ -3,6 +3,7 @@ mod controls;
 mod menu;
 mod text;
 mod titlebar;
+pub mod updates;
 pub use appearance::system_prefers_dark;
 pub use controls::{
     install_combo_paint, install_edit_paint, set_control_palette, track_mouse_leave,
@@ -52,6 +53,7 @@ pub const CMD_PASTE: u16 = 1031;
 pub const CMD_HELP: u16 = 1040;
 pub const CMD_ABOUT: u16 = 1041;
 pub const CMD_EXIT: u16 = 1042;
+pub const CMD_UPDATES: u16 = 1043;
 pub const CMD_LANG_RU: u16 = 1110;
 pub const CMD_LANG_EN: u16 = 1111;
 pub const CMD_THEME_SYSTEM: u16 = 1120;

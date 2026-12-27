@@ -203,6 +203,7 @@ pub enum Command {
     Paste,
     Help,
     About,
+    CheckUpdates,
     Worksheets,
     Separator,
 }
@@ -290,6 +291,7 @@ pub fn menu_items(
         4 => vec![
             item(t.menu_help_item, "F1", Command::Help),
             item(t.menu_about, "", Command::About),
+            item(t.menu_updates, "", Command::CheckUpdates),
         ],
         _ => Vec::new(),
     }
@@ -435,6 +437,9 @@ mod tests {
                 assert_eq!(menu(2)[0].checked, lang == Lang::Ru);
                 assert!(menu(3)[2].checked);
                 assert_eq!(menu(4)[0].accel, "F1");
+                assert_eq!(menu(4)[2].command, Command::CheckUpdates);
+                assert_eq!(menu(4)[2].label, lang.text().menu_updates);
+                assert!(menu(4)[2].enabled);
             }
         }
     }

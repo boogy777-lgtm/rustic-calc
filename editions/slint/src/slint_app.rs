@@ -186,6 +186,7 @@ impl AppState {
             }
             Mode::UnitConversion => match id {
                 ID_UNIT_VALUE => self.unit.set_text(UnitField::Value, value),
+                ID_UNIT_RESULT => self.unit.set_text(UnitField::ConvertedValue, value),
                 ID_LOOP_VOLTAGE => self.unit.set_text(UnitField::LoopVoltage, value),
                 ID_LOOP_CURRENT => self.unit.set_text(UnitField::LoopCurrentMa, value),
                 _ => {}
@@ -420,8 +421,8 @@ impl AppState {
             ),
             field(
                 ID_UNIT_VALUE,
-                t.from,
-                self.unit.text(UnitField::Value),
+                self.unit_caption(UnitField::Value),
+                self.unit.conversion_text(UnitField::Value, self.grouping),
                 0,
                 Vec::new(),
                 0,
@@ -436,7 +437,16 @@ impl AppState {
                 self.unit.from_index().get(),
                 -1,
             ),
-            field(ID_UNIT_RESULT, t.to, "", 2, Vec::new(), 0, -1),
+            field(
+                ID_UNIT_RESULT,
+                self.unit_caption(UnitField::ConvertedValue),
+                self.unit
+                    .conversion_text(UnitField::ConvertedValue, self.grouping),
+                0,
+                Vec::new(),
+                0,
+                -1,
+            ),
             field(
                 ID_UNIT_TO,
                 t.to,
@@ -743,7 +753,12 @@ impl AppState {
     fn for_each_result(&self, mut update: impl FnMut(i32, String)) {
         match self.mode {
             Mode::UnitConversion => {
-                update(ID_UNIT_RESULT, self.unit_result());
+                for (id, field) in [
+                    (ID_UNIT_VALUE, UnitField::Value),
+                    (ID_UNIT_RESULT, UnitField::ConvertedValue),
+                ] {
+                    update(id, self.unit.conversion_text(field, self.grouping));
+                }
                 let Some(result) = self.unit.dcs_loop_result() else {
                     return;
                 };
@@ -842,9 +857,18 @@ impl AppState {
                 let Some(mut current) = self.field_model.row_data(row) else {
                     continue;
                 };
-                if current.id == id && current.kind == 2 {
-                    if current.value.as_str() != value.as_str() {
+                let unit_field = unit_value_field(id);
+                if current.id == id && (current.kind == 2 || unit_field.is_some()) {
+                    let label = unit_field.map(|field| self.unit_caption(field));
+                    if current.value.as_str() != value.as_str()
+                        || label
+                            .as_ref()
+                            .is_some_and(|label| current.label.as_str() != *label)
+                    {
                         current.value = value.into();
+                        if let Some(label) = label {
+                            current.label = label.into();
+                        }
                         self.field_model.set_row_data(row, current);
                     }
                     break;
@@ -875,12 +899,34 @@ impl AppState {
         }
     }
 
+    fn unit_caption(&self, field: UnitField) -> String {
+        let t = self.text();
+        let label = if field == UnitField::Value {
+            t.from
+        } else {
+            t.to
+        };
+        let error = if self.unit.input_field() != field {
+            match self.unit.conversion_result() {
+                ConversionResult::InvalidInput => Some(t.error_invalid_input),
+                ConversionResult::Value(value) if !value.is_finite() => Some(t.error_overflow),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match error {
+            Some(error) => format!("{label} — {error}"),
+            None => label.to_owned(),
+        }
+    }
+
     fn unit_result(&self) -> String {
         match self.unit.conversion_result() {
-            ConversionResult::Value(value) => {
-                i18n::runtime_error(self.lang, &engine::format_number(value, self.grouping))
+            ConversionResult::Value(value) if value.is_finite() => {
+                engine::format_number(value, self.grouping)
             }
-            ConversionResult::Empty | ConversionResult::InvalidInput => String::new(),
+            _ => String::new(),
         }
     }
 
@@ -1135,13 +1181,6 @@ impl AppState {
         } else {
             SharedString::default()
         });
-        let invalid = self.mode == Mode::UnitConversion
-            && self.unit.conversion_result() == ConversionResult::InvalidInput;
-        ui.set_unit_error(if invalid {
-            self.text().error_invalid_input.into()
-        } else {
-            SharedString::default()
-        });
         ui.set_history_text(self.history_text().into());
         ui.set_history_footer(if self.mode == Mode::Statistics {
             format!("{} = {}", self.text().count, self.statistics.count()).into()
@@ -1266,6 +1305,14 @@ pub fn run(options: LaunchOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+fn unit_value_field(id: i32) -> Option<UnitField> {
+    match id {
+        ID_UNIT_VALUE => Some(UnitField::Value),
+        ID_UNIT_RESULT => Some(UnitField::ConvertedValue),
+        _ => None,
+    }
 }
 
 fn field(
@@ -1643,6 +1690,32 @@ mod tests {
         state.set_field_text(ID_COORD_HEIGHT, "150".into());
         state.calculate();
         assert!(state.coordinates.result().is_some_and(Result::is_ok));
+    }
+
+    #[test]
+    fn unit_editors_recompute_in_both_directions_without_losing_raw_input() {
+        let mut state = state();
+        state.mode = Mode::UnitConversion;
+        state.unit.select_category(CategoryId::Temperature).unwrap();
+        state.set_selection(ID_UNIT_FROM, 1);
+        state.set_selection(ID_UNIT_TO, 0);
+        state.field_model.set_vec(state.fields());
+        let read = |state: &AppState, id| state.field_model.iter().find(|f| f.id == id).unwrap();
+        state.set_field_text(ID_UNIT_VALUE, "32".into());
+        state.refresh_result_fields();
+        assert_eq!(read(&state, ID_UNIT_RESULT).value, "0");
+        assert_eq!(read(&state, ID_UNIT_RESULT).kind, 0);
+        state.set_field_text(ID_UNIT_RESULT, "100,0".into());
+        state.refresh_result_fields();
+        assert_eq!(read(&state, ID_UNIT_VALUE).value, "212");
+        assert_eq!(read(&state, ID_UNIT_RESULT).value, "100,0");
+        state.set_field_text(ID_UNIT_RESULT, "-".into());
+        state.refresh_result_fields();
+        assert_eq!(read(&state, ID_UNIT_VALUE).value, "");
+        assert!(read(&state, ID_UNIT_VALUE)
+            .label
+            .contains(state.text().error_invalid_input));
+        assert_eq!(read(&state, ID_UNIT_RESULT).value, "-");
     }
 
     #[test]

@@ -6,6 +6,7 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 compile_error!("Rustic Calc GPUI is currently supported only on Windows x64.");
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use std::{cell::RefCell, rc::Rc};
@@ -42,6 +43,8 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 mod classic;
 #[path = "../../../src/ui/content_scale.rs"]
 mod content_scale;
+#[path = "../../../src/platform/updates.rs"]
+mod updates;
 use classic::{Command, color, metrics, palette};
 use palette::Palette;
 mod controls;
@@ -257,8 +260,8 @@ struct GpuiCalc {
     memory: f64,
     focus_handle: FocusHandle,
     focused_input: Option<InputTarget>,
-    selections: [Selection; 28],
-    marked_ranges: [Option<Range<usize>>; 28],
+    selections: [Selection; 29],
+    marked_ranges: [Option<Range<usize>>; 29],
     input_layout: Rc<RefCell<InputLayout>>,
     selecting_input: Option<InputTarget>,
     show_coordinate_help: bool,
@@ -346,7 +349,7 @@ impl GpuiCalc {
             self.focused_input = None;
         } else if self.mode == Mode::Coordinates {
             let target = InputTarget::Coordinate(CoordinateInputField::Latitude);
-            let cursor = self.input_text(target).map(str::len).unwrap_or(0);
+            let cursor = self.input_text(target).map(|text| text.len()).unwrap_or(0);
             self.focused_input = Some(target);
             self.selections[input_index(target)].move_to(cursor);
         }
@@ -362,22 +365,40 @@ impl GpuiCalc {
         self.worksheets.get_mut(index)
     }
 
-    fn input_text(&self, target: InputTarget) -> Option<&str> {
+    fn input_text(&self, target: InputTarget) -> Option<Cow<'_, str>> {
         match target {
-            InputTarget::Date(field) => Some(self.date.text(field)),
-            InputTarget::Unit(field) => Some(self.units.text(field)),
+            InputTarget::Date(field) => Some(Cow::Borrowed(self.date.text(field))),
+            InputTarget::Unit(field @ (UnitField::Value | UnitField::ConvertedValue))
+                if field != self.units.input_field() =>
+            {
+                Some(Cow::Owned(self.units.conversion_text(field, self.grouping)))
+            }
+            InputTarget::Unit(field) => Some(Cow::Borrowed(self.units.text(field))),
             InputTarget::Worksheet(field) => self
                 .active_worksheet()
-                .and_then(|session| session.text(field)),
-            InputTarget::Coordinate(field) => Some(self.coordinates.text(field)),
-            InputTarget::CoordinateDefinition => Some(self.coordinates.definition()),
+                .and_then(|session| session.text(field))
+                .map(Cow::Borrowed),
+            InputTarget::Coordinate(field) => Some(Cow::Borrowed(self.coordinates.text(field))),
+            InputTarget::CoordinateDefinition => Some(Cow::Borrowed(self.coordinates.definition())),
         }
     }
 
     fn set_input_text(&mut self, target: InputTarget, value: String) {
         match target {
             InputTarget::Date(field) => self.date.set_text(field, value),
-            InputTarget::Unit(field) => self.units.set_text(field, value),
+            InputTarget::Unit(field) => {
+                self.units.set_text(field, value);
+                let other = match field {
+                    UnitField::Value => Some(UnitField::ConvertedValue),
+                    UnitField::ConvertedValue => Some(UnitField::Value),
+                    _ => None,
+                };
+                if let Some(other) = other {
+                    let index = input_index(InputTarget::Unit(other));
+                    self.selections[index] = Selection::default();
+                    self.marked_ranges[index] = None;
+                }
+            }
             InputTarget::Worksheet(field) => {
                 if let Some(session) = self.active_worksheet_mut() {
                     session.set_text(field, value);
@@ -392,7 +413,7 @@ impl GpuiCalc {
         let index = input_index(target);
         let selection = &self.selections[index];
         TextEditState::new(
-            self.input_text(target).unwrap_or_default().to_owned(),
+            self.input_text(target).unwrap_or_default().into_owned(),
             selection.range.clone(),
             selection.reversed,
             self.marked_ranges[index].clone(),
@@ -405,8 +426,11 @@ impl GpuiCalc {
         };
         let index = input_index(target);
         let mut state = self.input_edit_state(target);
+        let unmarking = matches!(&edit, InputEdit::Unmark);
         state.apply(edit);
-        self.set_input_text(target, state.text);
+        if !unmarking {
+            self.set_input_text(target, state.text);
+        }
         self.selections[index] = Selection {
             range: state.selection,
             reversed: state.reversed,
@@ -423,7 +447,7 @@ impl GpuiCalc {
         let text = self.input_text(target)?;
         let layout = self.input_layout.borrow();
         let byte = layout.lines[input_index(target)].as_ref()?.index_at(point);
-        Some(text_input::clamp_utf8_offset(text, byte, false))
+        Some(text_input::clamp_utf8_offset(&text, byte, false))
     }
 
     fn visible_inputs(&self) -> Vec<InputTarget> {
@@ -444,7 +468,10 @@ impl GpuiCalc {
                 fields
             }
             Mode::UnitConversion => {
-                let mut fields = vec![InputTarget::Unit(UnitField::Value)];
+                let mut fields = vec![
+                    InputTarget::Unit(UnitField::Value),
+                    InputTarget::Unit(UnitField::ConvertedValue),
+                ];
                 if self.units.category_id() == CategoryId::DcsSignals {
                     fields.extend([
                         InputTarget::Unit(UnitField::LoopVoltage),
@@ -495,7 +522,7 @@ impl GpuiCalc {
         };
         let target = inputs[next];
         self.focused_input = Some(target);
-        let cursor = self.input_text(target).map(str::len).unwrap_or(0);
+        let cursor = self.input_text(target).map(|text| text.len()).unwrap_or(0);
         self.selections[input_index(target)].move_to(cursor);
     }
 
@@ -560,7 +587,9 @@ impl GpuiCalc {
             }
             Mode::DateCalculation => self.date_result_text(),
             Mode::UnitConversion => match self.units.conversion_result() {
-                ConversionResult::Value(value) => format_number(value, self.grouping),
+                ConversionResult::Value(value) if value.is_finite() => {
+                    format_number(value, self.grouping)
+                }
                 _ => String::new(),
             },
             Mode::Worksheet(_) => self
@@ -591,7 +620,7 @@ impl GpuiCalc {
             }
             if key.key.eq_ignore_ascii_case("a") && self.focused_input.is_some() {
                 if let Some(target) = self.focused_input {
-                    let len = self.input_text(target).map(str::len).unwrap_or(0);
+                    let len = self.input_text(target).map(|text| text.len()).unwrap_or(0);
                     self.selections[input_index(target)] = Selection {
                         range: 0..len,
                         reversed: false,
@@ -692,7 +721,7 @@ impl GpuiCalc {
             return false;
         };
         let index = input_index(target);
-        let text = self.input_text(target).unwrap_or_default().to_owned();
+        let text = self.input_text(target).unwrap_or_default().into_owned();
         let selection = &mut self.selections[index];
         let cursor = text_input::clamp_utf8_offset(&text, selection.cursor(), false);
         let shift = key.modifiers.shift;
@@ -755,7 +784,7 @@ impl GpuiCalc {
             return;
         };
         let index = input_index(target);
-        let text = self.input_text(target).unwrap_or_default().to_owned();
+        let text = self.input_text(target).unwrap_or_default().into_owned();
         let (start, end) = {
             let selection = &self.selections[index];
             (
@@ -768,7 +797,9 @@ impl GpuiCalc {
         updated.push_str(insert);
         updated.push_str(&text[end..]);
         let cursor = start + insert.len();
-        self.set_input_text(target, updated);
+        if updated != text {
+            self.set_input_text(target, updated);
+        }
         self.selections[index].move_to(cursor);
         self.marked_ranges[index] = None;
     }
@@ -802,7 +833,7 @@ impl GpuiCalc {
         let index = input_index(target);
         let cursor = self
             .input_byte_index_for_point(target, event.position)
-            .unwrap_or_else(|| self.input_text(target).map(str::len).unwrap_or(0));
+            .unwrap_or_else(|| self.input_text(target).map(|text| text.len()).unwrap_or(0));
         self.marked_ranges[index] = None;
         if event.modifiers.shift {
             self.selections[index].select_to(cursor);
@@ -824,7 +855,7 @@ impl GpuiCalc {
     fn render_input(
         &self,
         target: InputTarget,
-        label: &'static str,
+        label: impl Into<gpui::SharedString>,
         p: &'static Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -859,8 +890,8 @@ impl GpuiCalc {
         input_editor(
             view,
             target,
-            label,
-            self.input_text(target).unwrap_or_default(),
+            label.into(),
+            &self.input_text(target).unwrap_or_default(),
             &self.selections[index],
             self.marked_ranges[index].clone(),
             self.focused_input == Some(target),
@@ -884,8 +915,8 @@ impl EntityInputHandler for GpuiCalc {
         _cx: &mut Context<Self>,
     ) -> Option<String> {
         let text = self.input_text(self.focused_input?)?;
-        let range = text_input::utf16_range_to_utf8(text, range_utf16);
-        *adjusted_range = Some(text_input::utf8_range_to_utf16(text, range.clone()));
+        let range = text_input::utf16_range_to_utf8(&text, range_utf16);
+        *adjusted_range = Some(text_input::utf8_range_to_utf16(&text, range.clone()));
         text.get(range).map(str::to_owned)
     }
 
@@ -899,7 +930,7 @@ impl EntityInputHandler for GpuiCalc {
         let selection = &self.selections[input_index(target)];
         let text = self.input_text(target)?;
         Some(UTF16Selection {
-            range: text_input::utf8_range_to_utf16(text, selection.range.clone()),
+            range: text_input::utf8_range_to_utf16(&text, selection.range.clone()),
             reversed: selection.reversed,
         })
     }
@@ -913,7 +944,7 @@ impl EntityInputHandler for GpuiCalc {
         let text = self.input_text(target)?;
         self.marked_ranges[input_index(target)]
             .as_ref()
-            .map(|range| text_input::utf8_range_to_utf16(text, range.clone()))
+            .map(|range| text_input::utf8_range_to_utf16(&text, range.clone()))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -963,7 +994,7 @@ impl EntityInputHandler for GpuiCalc {
     ) -> Option<Bounds<Pixels>> {
         let target = self.focused_input?;
         let text = self.input_text(target)?;
-        let range = text_input::utf16_range_to_utf8(text, range_utf16);
+        let range = text_input::utf16_range_to_utf8(&text, range_utf16);
         let layout = self.input_layout.borrow();
         let line = layout.lines[input_index(target)].as_ref()?;
         Some(line.range_bounds(range, element_bounds))
@@ -978,7 +1009,7 @@ impl EntityInputHandler for GpuiCalc {
         let target = self.focused_input?;
         let text = self.input_text(target)?;
         let byte_index = self.input_byte_index_for_point(target, point)?;
-        Some(text_input::utf8_range_to_utf16(text, byte_index..byte_index).start)
+        Some(text_input::utf8_range_to_utf16(&text, byte_index..byte_index).start)
     }
 }
 
@@ -1157,6 +1188,7 @@ fn input_index(target: InputTarget) -> usize {
         InputTarget::Coordinate(CoordinateInputField::Longitude) => 25,
         InputTarget::Coordinate(CoordinateInputField::Height) => 26,
         InputTarget::CoordinateDefinition => 27,
+        InputTarget::Unit(UnitField::ConvertedValue) => 28,
     }
 }
 
@@ -1413,6 +1445,7 @@ mod tests {
             InputTarget::Coordinate(CoordinateInputField::Longitude),
             InputTarget::Coordinate(CoordinateInputField::Height),
             InputTarget::CoordinateDefinition,
+            InputTarget::Unit(UnitField::ConvertedValue),
         ];
         let indexes = targets.map(input_index);
         assert_eq!(indexes, std::array::from_fn(|index| index));

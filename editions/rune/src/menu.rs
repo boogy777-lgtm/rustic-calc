@@ -63,7 +63,10 @@ impl State {
                 self.history = !self.history
             }
             Command::History | Command::Separator => {}
-            Command::Grouping => self.grouping = !self.grouping,
+            Command::Grouping => {
+                self.grouping = !self.grouping;
+                self.forms.set_grouping(self.grouping);
+            }
             Command::Copy => tx.copy(self.copy_text()),
             Command::Paste => {
                 let mode = self.mode;
@@ -75,6 +78,11 @@ impl State {
             }
             Command::Help => self.panel = Panel::Help,
             Command::About => self.panel = Panel::About,
+            Command::CheckUpdates => crate::updates::check(
+                crate::updates::Edition::Rune,
+                self.lang,
+                env!("CARGO_PKG_VERSION"),
+            ),
             Command::Worksheets => {
                 self.panel = Panel::Menu {
                     index: 0,

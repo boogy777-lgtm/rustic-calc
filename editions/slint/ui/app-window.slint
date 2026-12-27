@@ -689,7 +689,6 @@ export component AppWindow inherits Window {
     in property <bool> display-error;
     in property <bool> binary;
     in property <string> status-text;
-    in property <string> unit-error;
     in property <BoxSpec> status-area;
     in property <[FieldSpec]> fields;
     in property <[KeyCell]> keys;
@@ -832,8 +831,8 @@ export component AppWindow inherits Window {
                 height: field.bounds.h;
                 field: field;
                 paste-request: root.paste-request;
-                error: root.unit-error != "" && field.kind == 2 && !field.note && !field.panel;
-                error-message: root.unit-error;
+                error: false;
+                error-message: "";
                 edited(value) => { root.request-field-text(field.id, value); }
                 selected(index) => { root.request-field-selection(field.id, index); }
                 activate(command) => { root.request-action(command); }
