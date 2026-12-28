@@ -584,24 +584,53 @@ pub fn worksheet_def(kind: crate::engine::WorksheetKind) -> WorksheetDef {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorksheetCalculationError {
+    ValueCannotBeBlank,
+    InvalidValue,
+    UnableToCalculate,
+    Other(String),
+}
+
+impl WorksheetCalculationError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::ValueCannotBeBlank => "This value cannot be blank.",
+            Self::InvalidValue => "This value is not valid.",
+            Self::UnableToCalculate => "Unable to calculate",
+            Self::Other(message) => message,
+        }
+    }
+}
+
 /// values contains the input value for every argument, or NaN for the target.
 pub fn solve_worksheet(
     kind: crate::engine::WorksheetKind,
     target: usize,
     values: &[f64],
 ) -> Result<f64, String> {
+    solve_worksheet_typed(kind, target, values).map_err(|err| err.message().to_owned())
+}
+
+pub(crate) fn solve_worksheet_typed(
+    kind: crate::engine::WorksheetKind,
+    target: usize,
+    values: &[f64],
+) -> Result<f64, WorksheetCalculationError> {
     use crate::engine::WorksheetKind::*;
-    let get = |i: usize| -> Result<f64, String> {
-        let v = *values.get(i).unwrap_or(&f64::NAN);
-        if !v.is_finite() {
-            return Err("This value cannot be blank.".to_string());
-        }
-        Ok(v)
+    use WorksheetCalculationError::{InvalidValue, UnableToCalculate, ValueCannotBeBlank};
+
+    let get = |i: usize| {
+        values
+            .get(i)
+            .copied()
+            .filter(|v| v.is_finite())
+            .ok_or(ValueCannotBeBlank)
     };
-    let positive = |i: usize| -> Result<f64, String> {
+    let positive = |i: usize| {
         let v = get(i)?;
         if v <= 0.0 {
-            return Err("This value is not valid.".to_string());
+            return Err(InvalidValue);
         }
         Ok(v)
     };
@@ -611,12 +640,12 @@ pub fn solve_worksheet(
             let purchase = if target == 0 { 0.0 } else { positive(0)? };
             let down = if target == 1 { 0.0 } else { get(1)? };
             if down < 0.0 || (target != 0 && target != 1 && down >= purchase) {
-                return Err("This value is not valid.".to_string());
+                return Err(InvalidValue);
             }
             let term = if target == 2 { 1.0 } else { positive(2)? };
             let interest = get(3)?;
             if interest < 0.0 {
-                return Err("This value is not valid.".to_string());
+                return Err(InvalidValue);
             }
             let n = term * 12.0;
             let r = interest / 1200.0;
@@ -644,9 +673,8 @@ pub fn solve_worksheet(
                         (1.0 / (1.0 - (principal * r / m))).ln() / (1.0 + r).ln() / 12.0
                     }
                 }
-                3 => return Err("This value is not valid.".to_string()),
                 4 => principal / factor,
-                _ => return Err("This value is not valid.".to_string()),
+                _ => return Err(InvalidValue),
             }
         }
         VehicleLease => {
@@ -656,7 +684,7 @@ pub fn solve_worksheet(
             let residual = if target == 3 { 0.0 } else { get(3)? };
             let interest = get(4)?;
             if interest < 0.0 || residual < 0.0 {
-                return Err("This value is not valid.".to_string());
+                return Err(InvalidValue);
             }
             let r = interest / payments / 100.0;
             let n = payments * period;
@@ -681,14 +709,12 @@ pub fn solve_worksheet(
                         (base / num).ln() / (1.0 + r).ln() / payments
                     }
                 }
-                2 => return Err("This value is not valid.".to_string()),
                 3 => {
                     let m = positive(5)?;
                     ((1.0 + r).powf(n)) * (lease_value - m * factor)
                 }
-                4 => return Err("This value is not valid.".to_string()),
                 5 => (lease_value - residual * discount) / factor,
-                _ => return Err("This value is not valid.".to_string()),
+                _ => return Err(InvalidValue),
             }
         }
         FuelMpg | FuelL100 => {
@@ -696,19 +722,19 @@ pub fn solve_worksheet(
             let fuel = if target == 1 { 0.0 } else { positive(1)? };
             let rate = if target == 2 { 0.0 } else { positive(2)? };
             if target > 2 {
-                return Err("This value is not valid.".to_string());
+                return Err(InvalidValue);
             }
             crate::kernel::fuel(kind == FuelL100, target, distance, fuel, rate)
         }
     };
     let permits_zero = (kind == Mortgage && target == 1) || (kind == VehicleLease && target == 3);
     if !result.is_finite() || result < 0.0 || (result == 0.0 && !permits_zero) {
-        return Err("Unable to calculate".to_string());
+        return Err(UnableToCalculate);
     }
     if kind == Mortgage
         && ((target == 0 && result <= values[1]) || (target == 1 && result >= values[0]))
     {
-        return Err("Unable to calculate".to_string());
+        return Err(UnableToCalculate);
     }
     Ok(result)
 }
@@ -849,6 +875,22 @@ mod worksheet_inverse_tests {
                     values[target]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn worksheet_solver_preserves_error_messages() {
+        for (target, values, expected) in [
+            (2, &[][..], "This value cannot be blank."),
+            (2, &[10.0, f64::INFINITY], "This value cannot be blank."),
+            (2, &[10.0, 0.0], "This value is not valid."),
+            (3, &[10.0, 1.0, 10.0], "This value is not valid."),
+            (2, &[f64::MAX, 0.5], "Unable to calculate"),
+        ] {
+            assert_eq!(
+                solve_worksheet(FuelMpg, target, values).unwrap_err(),
+                expected
+            );
         }
     }
 

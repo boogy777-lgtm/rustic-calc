@@ -2,7 +2,9 @@
 //! Run with `cargo test -p rustic-calc-app --test allocations -- --nocapture`.
 use rustic_calc_app::engine::{
     format_number, format_prog, format_scientific, parse_number, ProgrammerState, StandardEngine,
+    WorksheetKind,
 };
+use rustic_calc_app::worksheet::{WorksheetField, WorksheetSession};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -108,4 +110,13 @@ fn programmer_input_reuses_its_buffer() {
         }
         state.value
     });
+}
+
+#[test]
+fn rejected_worksheet_does_not_allocate_an_error_message() {
+    let mut sheet = WorksheetSession::new(WorksheetKind::FuelMpg);
+    sheet.set_text(WorksheetField::DistanceMiles, "10".into());
+    sheet.set_text(WorksheetField::FuelGallons, "0".into());
+    assert!(sheet.calculate().is_err());
+    budget("rejected worksheet calculation", 1, || sheet.calculate());
 }
