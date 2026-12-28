@@ -6,6 +6,7 @@
 use crate::engine::{self, WorksheetKind};
 use crate::i18n::{self, Lang};
 use crate::units;
+pub use crate::units::WorksheetCalculationError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WorksheetField {
@@ -115,34 +116,6 @@ fn targets_for(kind: WorksheetKind) -> &'static [WorksheetField] {
 pub enum WorksheetInputError {
     Required,
     InvalidNumber,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WorksheetCalculationError {
-    ValueCannotBeBlank,
-    InvalidValue,
-    UnableToCalculate,
-    Other(String),
-}
-
-impl WorksheetCalculationError {
-    fn from_solver_message(message: String) -> Self {
-        match message.as_str() {
-            "This value cannot be blank." => Self::ValueCannotBeBlank,
-            "This value is not valid." => Self::InvalidValue,
-            "Unable to calculate" => Self::UnableToCalculate,
-            _ => Self::Other(message),
-        }
-    }
-
-    fn message(&self) -> &str {
-        match self {
-            Self::ValueCannotBeBlank => "This value cannot be blank.",
-            Self::InvalidValue => "This value is not valid.",
-            Self::UnableToCalculate => "Unable to calculate",
-            Self::Other(message) => message,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,14 +288,12 @@ impl WorksheetSession {
             .iter()
             .position(|field| *field == self.target)
             .unwrap_or(0);
-        units::solve_worksheet(self.kind, target, &values)
+        units::solve_worksheet_typed(self.kind, target, &values)
             .map(|value| WorksheetOutcome {
                 target: self.target,
                 value,
             })
-            .map_err(|message| {
-                WorksheetError::Calculation(WorksheetCalculationError::from_solver_message(message))
-            })
+            .map_err(WorksheetError::Calculation)
     }
 }
 
@@ -484,6 +455,11 @@ mod tests {
         assert_eq!(
             session.display_error(Lang::En).as_deref(),
             Some("This value is not valid.")
+        );
+
+        assert_eq!(
+            session.display_error(Lang::Ru).as_deref(),
+            Some("Это значение недействительно.")
         );
 
         session.set_text(WorksheetField::DistanceKilometers, "100".into());

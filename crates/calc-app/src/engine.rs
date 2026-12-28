@@ -305,6 +305,13 @@ fn plain(value: f64) -> String {
     }
 }
 
+fn push_bounded_history(history: &mut Vec<String>, entry: String) {
+    if history.len() >= 200 {
+        history.remove(0);
+    }
+    history.push(entry);
+}
+
 /// The standard/scientific expression engine.
 pub struct StandardEngine {
     tokens: Vec<Token>,
@@ -593,19 +600,7 @@ impl StandardEngine {
                 if let Some(last) = result.last_op {
                     self.repeat = Some(last);
                 }
-                let value = result.value;
-                self.current = value;
-                self.tokens.clear();
-                self.just_evaluated = true;
-                self.last_expression = format!("{expression} =");
-                self.history.push(format!(
-                    "{} {}",
-                    self.last_expression,
-                    format_number(value, false)
-                ));
-                if self.history.len() > 200 {
-                    self.history.remove(0);
-                }
+                self.finish_calculation(result.value, format!("{expression} ="));
             }
             Err(err) => {
                 self.error = Some(err);
@@ -615,31 +610,33 @@ impl StandardEngine {
         }
     }
 
+    fn finish_calculation(&mut self, value: f64, last_expression: String) {
+        self.current = value;
+        self.tokens.clear();
+        self.entry.clear();
+        self.entering = false;
+        self.just_evaluated = true;
+        self.last_expression = last_expression;
+        let result = format_number(value, false);
+        push_bounded_history(
+            &mut self.history,
+            format!("{} {result}", self.last_expression),
+        );
+    }
+
     /// Applies the remembered binary operation to `self.current` and records
     /// the result as a normal history entry.
     fn apply_repeat(&mut self, op: Op, operand: f64) {
         let left = self.current;
         match op.apply(left, operand) {
             Ok(value) => {
-                self.current = value;
-                self.tokens.clear();
-                self.entry.clear();
-                self.entering = false;
-                self.just_evaluated = true;
-                self.last_expression = format!(
+                let expression = format!(
                     "{} {} {} =",
                     format_number(left, false),
                     op.symbol(),
                     format_number(operand, false)
                 );
-                self.history.push(format!(
-                    "{} {}",
-                    self.last_expression,
-                    format_number(value, false)
-                ));
-                if self.history.len() > 200 {
-                    self.history.remove(0);
-                }
+                self.finish_calculation(value, expression);
             }
             Err(err) => {
                 self.error = Some(err);
@@ -726,18 +723,8 @@ impl StandardEngine {
         let value = self.current_value();
         match func(value) {
             Ok(result) => {
-                let expression = format!("{name}({})", format_number(value, false));
-                self.current = result;
-                self.entry.clear();
-                self.entering = false;
-                self.tokens.clear();
-                self.just_evaluated = true;
-                self.last_expression = format!("{expression} =");
-                self.history
-                    .push(format!("{expression} = {}", format_number(result, false)));
-                if self.history.len() > 200 {
-                    self.history.remove(0);
-                }
+                let expression = format!("{name}({}) =", format_number(value, false));
+                self.finish_calculation(result, expression);
             }
             Err(err) => {
                 self.error = Some(err);
@@ -1378,17 +1365,8 @@ impl ProgrammerState {
                 if let Some(last) = result.last_op {
                     self.repeat = Some(last);
                 }
-                self.value = result.value;
-                self.tokens.clear();
-                self.just_evaluated = true;
-                self.history.push(format!(
-                    "{} = {}",
-                    expression,
-                    format_prog(self.value, self.base, self.word)
-                ));
-                if self.history.len() > 200 {
-                    self.history.remove(0);
-                }
+                let value = format_prog(result.value, self.base, self.word);
+                self.finish_calculation(result.value, format!("{expression} = {value}"));
             }
             Err(err) => {
                 self.error = Some(err);
@@ -1398,22 +1376,26 @@ impl ProgrammerState {
         }
     }
 
+    fn finish_calculation(&mut self, value: u64, history_entry: String) {
+        self.value = value;
+        self.tokens.clear();
+        self.entry.clear();
+        self.entering = false;
+        self.just_evaluated = true;
+        push_bounded_history(&mut self.history, history_entry);
+    }
+
     fn history_expression(&self) -> String {
         let mut text = String::new();
         for token in &self.tokens {
+            if !text.is_empty() {
+                text.push(' ');
+            }
             match token {
                 ProgToken::Value(value) => {
-                    if !text.is_empty() {
-                        text.push(' ');
-                    }
-                    text.push_str(&format_prog(*value, self.base, self.word));
+                    text.push_str(&format_prog(*value, self.base, self.word))
                 }
-                ProgToken::Op(op) => {
-                    if !text.is_empty() {
-                        text.push(' ');
-                    }
-                    text.push_str(op.symbol());
-                }
+                ProgToken::Op(op) => text.push_str(op.symbol()),
             }
         }
         text
@@ -1423,21 +1405,14 @@ impl ProgrammerState {
         let left = self.value & self.mask();
         match op.apply(left, operand, self.word) {
             Ok(value) => {
-                self.value = value;
-                self.tokens.clear();
-                self.entry.clear();
-                self.entering = false;
-                self.just_evaluated = true;
-                self.history.push(format!(
+                let entry = format!(
                     "{} {} {} = {}",
                     format_prog(left, self.base, self.word),
                     op.symbol(),
                     format_prog(operand, self.base, self.word),
                     format_prog(value, self.base, self.word)
-                ));
-                if self.history.len() > 200 {
-                    self.history.remove(0);
-                }
+                );
+                self.finish_calculation(value, entry);
             }
             Err(err) => {
                 self.error = Some(err);

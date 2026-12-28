@@ -1,5 +1,6 @@
 use rustic_calc_app::engine::{
-    format_number, format_prog, format_scientific, parse_number, ProgrammerState, StandardEngine,
+    format_number, format_prog, format_scientific, parse_number, Op, ProgOp, ProgrammerState,
+    StandardEngine,
 };
 
 #[test]
@@ -121,4 +122,37 @@ fn rejected_programmer_digits_keep_the_previous_entry_editable() {
     state.backspace();
     state.digit('6');
     assert_eq!(state.value, 126);
+}
+
+#[test]
+fn history_retains_the_last_200_results_including_repeat_equals() {
+    let mut standard = StandardEngine::new();
+    let mut programmer = ProgrammerState::new();
+    standard.digit('1');
+    standard.push_op(Op::Add);
+    standard.digit('1');
+    programmer.digit('1');
+    programmer.push_op(ProgOp::Add);
+    programmer.digit('1');
+
+    for _ in 0..200 {
+        standard.equals();
+        programmer.equals();
+    }
+    assert_eq!(standard.history.len(), 200);
+    assert_eq!(standard.history[0], "1 + 1 = 2");
+    assert_eq!(standard.history, programmer.history);
+
+    standard.equals();
+    programmer.equals();
+    assert_eq!(standard.history.len(), 200);
+    assert_eq!(standard.history[0], "2 + 1 = 3");
+    assert_eq!(standard.history[199], "201 + 1 = 202");
+    assert_eq!(standard.last_expression, "201 + 1 =");
+    assert_eq!(standard.history, programmer.history);
+
+    standard.unary("square", |n| Ok(n * n));
+    assert_eq!(standard.history.len(), 200);
+    assert_eq!(standard.history[199], "square(202) = 40804");
+    assert_eq!(standard.last_expression, "square(202) =");
 }
