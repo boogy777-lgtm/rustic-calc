@@ -1,0 +1,8 @@
+Package {
+    name: "rustic_blood"
+    src: "src"
+    caps: []
+    ffi: Ffi {
+        symbols: ["rustic_binary", "rustic_word", "rustic_convert", "rustic_stats", "rustic_fuel"]
+    }
+}

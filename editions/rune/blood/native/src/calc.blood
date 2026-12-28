@@ -1,0 +1,171 @@
+namespace rustic_blood
+
+/// Binary operation IDs follow the Rust adapter. The caller distinguishes
+/// division by zero from an undefined result before crossing the ABI.
+@export("rustic_binary")
+pub fn binary(op: u32, a: f64, b: f64) -> f64 {
+    if b == 0.0 && (op == 3 || op == 5 || op == 6) { return std.f64.NAN }
+    match op {
+        0 => a + b,
+        1 => a - b,
+        2 => a * b,
+        3 => a / b,
+        4 => a.pow(b),
+        5 => a.pow(1.0 / b),
+        6 => a % b,
+        _ => std.f64.NAN,
+    }
+}
+
+/// Unsigned calculator words. Arithmetic wraps at the selected width.
+/// A full-width shift clears the word, while a full rotation preserves it.
+@export("rustic_word")
+pub fn word_op(op: u32, a: u64, b: u64, word: u64) -> u64 {
+    if word == 0 || word > 64 { return 0 }
+    let mask = std.u64.MAX >> (64 - word)
+    let x = a & mask
+    let y = b & mask
+    let result = match op {
+        0 => x.wrapping_add(y),
+        1 => x.wrapping_sub(y),
+        2 => x.wrapping_mul(y),
+        3 => if y == 0 { 0 } else { x / y },
+        4 => if y == 0 { 0 } else { x % y },
+        5 => x & y,
+        6 => x | y,
+        7 => x ^ y,
+        8 => if y >= word { 0 } else { x << y },
+        9 => if y >= word { 0 } else { x >> y },
+        10 => {
+            let shift = y % word
+            if shift == 0 { x } else { (x << shift) | (x >> (word - shift)) }
+        },
+        11 => {
+            let shift = y % word
+            if shift == 0 { x } else { (x >> shift) | (x << (word - shift)) }
+        },
+        _ => 0,
+    }
+    result & mask
+}
+
+/// The Rust unit catalogue supplies factors and offsets in both directions.
+@export("rustic_convert")
+pub fn convert(value: f64, from_factor: f64, from_offset: f64, to_factor: f64, to_offset: f64) -> f64 {
+    if to_factor == 0.0 { return std.f64.NAN }
+    let base = value * from_factor + from_offset
+    (base - to_offset) / to_factor
+}
+
+/// Borrow the original sample for the duration of this call. Preserve the
+/// order of additions and the two-pass variance calculation in StatsState.
+@export("rustic_stats")
+pub fn stats(op: u32, data: [f64]) -> f64 {
+    let n = data.len()
+    if n == 0 || op > 3 || (op == 3 && n < 2) { return std.f64.NAN }
+    let sum: f64 = -0.0
+    if op == 1 {
+        for x in data { sum += x * x }
+        return sum
+    }
+    for x in data { sum += x }
+    if op == 0 { return sum }
+    let mean = sum / n.to_f64()
+    let squares: f64 = -0.0
+    for x in data {
+        let delta = x - mean
+        squares += delta * delta
+    }
+    let divisor = if op == 3 { n - 1 } else { n }
+    (squares / divisor.to_f64()).sqrt()
+}
+
+/// Solve for distance, fuel or rate. The selected field is never read.
+@export("rustic_fuel")
+pub fn fuel_solve(l100: u32, target: u32, distance: f64, fuel: f64, rate: f64) -> f64 {
+    if l100 == 0 {
+        match target {
+            0 => fuel * rate,
+            1 => if rate == 0.0 { std.f64.NAN } else { distance / rate },
+            2 => if fuel == 0.0 { std.f64.NAN } else { distance / fuel },
+            _ => std.f64.NAN,
+        }
+    } else if l100 == 1 {
+        match target {
+            0 => if rate == 0.0 { std.f64.NAN } else { fuel * 100.0 / rate },
+            1 => distance * rate / 100.0,
+            2 => if distance == 0.0 { std.f64.NAN } else { fuel * 100.0 / distance },
+            _ => std.f64.NAN,
+        }
+    } else {
+        std.f64.NAN
+    }
+}
+
+test "binary operations preserve the sign of the remainder and reject invalid roots" {
+    assert binary(0, 3.0, 4.0) == 7.0
+    assert binary(1, 3.0, 4.0) == -1.0
+    assert binary(2, 3.0, 4.0) == 12.0
+    assert binary(3, 3.0, 4.0) == 0.75
+    assert binary(4, -2.0, 3.0) == -8.0
+    assert binary(5, 16.0, 2.0) == 4.0
+    assert binary(6, -7.5, 2.0) == -1.5
+    assert binary(5, -1.0, 2.0).is_nan()
+    assert binary(3, 1.0, 0.0).is_nan()
+    assert binary(5, 1.0, -0.0).is_nan()
+    assert binary(6, 1.0, 0.0).is_nan()
+}
+
+test "programmer arithmetic wraps at the selected width" {
+    assert word_op(0, std.u64.MAX, 1, 64) == 0
+    assert word_op(1, 0, 1, 16) == 65535
+    assert word_op(2, std.u64.MAX, 2, 64) == std.u64.MAX - 1
+    assert word_op(3, 255, 4, 8) == 63
+    assert word_op(4, 255, 4, 8) == 3
+    assert word_op(5, 5, 3, 8) == 1
+    assert word_op(6, 5, 2, 8) == 7
+    assert word_op(7, 5, 3, 8) == 6
+}
+
+test "shifts and rotations respect width and zero counts" {
+    for bits in [8u64, 16, 32, 64] {
+        let high_bit = 1u64 << (bits - 1)
+        assert word_op(8, 1, bits - 1, bits) == high_bit
+        assert word_op(9, high_bit, bits - 1, bits) == 1
+        assert word_op(8, 1, bits, bits) == 0
+        assert word_op(9, high_bit, bits, bits) == 0
+        assert word_op(10, high_bit, bits + 1, bits) == 1
+        assert word_op(11, 1, 1, bits) == high_bit
+        assert word_op(10, high_bit, bits, bits) == high_bit
+        assert word_op(11, high_bit, 0, bits) == high_bit
+    }
+}
+
+test "affine temperature conversion works both ways" {
+    let f = convert(100.0, 1.0, 273.15, 5.0 / 9.0, 255.3722222222222)
+    assert (f - 212.0).abs() < 1e-12
+    assert (convert(f, 5.0 / 9.0, 255.3722222222222, 1.0, 273.15) - 100.0).abs() < 1e-12
+    assert convert(1.0, 1.0, 0.0, 0.0, 0.0).is_nan()
+}
+
+test "statistics distinguish sample and population" {
+    let values: [f64; 3] = [1.0, 2.0, 3.0]
+    assert stats(0, values) == 6.0
+    assert stats(1, values) == 14.0
+    assert (stats(2, values) - 0.816496580927726).abs() < 1e-12
+    assert stats(3, values) == 1.0
+    assert stats(2, [1.0]) == 0.0
+    assert stats(3, [1.0]).is_nan()
+    assert stats(0, values[0..0]).is_nan()
+}
+
+test "all six fuel targets ignore the missing field" {
+    let missing = std.f64.NAN
+    assert fuel_solve(0, 0, missing, 10.0, 30.0) == 300.0
+    assert fuel_solve(0, 1, 300.0, missing, 30.0) == 10.0
+    assert fuel_solve(0, 2, 300.0, 10.0, missing) == 30.0
+    assert fuel_solve(1, 0, missing, 40.0, 8.0) == 500.0
+    assert fuel_solve(1, 1, 500.0, missing, 8.0) == 40.0
+    assert fuel_solve(1, 2, 500.0, 40.0, missing) == 8.0
+    assert fuel_solve(1, 2, 0.0, 40.0, missing).is_nan()
+}

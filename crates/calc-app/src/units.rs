@@ -112,14 +112,6 @@ impl Unit {
             offset,
         }
     }
-
-    fn to_base(self, value: f64) -> f64 {
-        value * self.factor + self.offset
-    }
-
-    fn from_base(self, value: f64) -> f64 {
-        (value - self.offset) / self.factor
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -443,7 +435,7 @@ pub fn categories() -> Vec<Category> {
 }
 
 pub fn convert(value: f64, from: &Unit, to: &Unit) -> f64 {
-    to.from_base(from.to_base(value))
+    crate::kernel::convert(value, from, to)
 }
 
 /// Resistor selection for a DCS/process current loop.
@@ -699,27 +691,14 @@ pub fn solve_worksheet(
                 _ => return Err("This value is not valid.".to_string()),
             }
         }
-        FuelMpg => {
+        FuelMpg | FuelL100 => {
             let distance = if target == 0 { 0.0 } else { positive(0)? };
             let fuel = if target == 1 { 0.0 } else { positive(1)? };
-            let mpg = if target == 2 { 0.0 } else { positive(2)? };
-            match target {
-                0 => fuel * mpg,
-                1 => distance / mpg,
-                2 => distance / fuel,
-                _ => return Err("This value is not valid.".to_string()),
+            let rate = if target == 2 { 0.0 } else { positive(2)? };
+            if target > 2 {
+                return Err("This value is not valid.".to_string());
             }
-        }
-        FuelL100 => {
-            let distance = if target == 0 { 0.0 } else { positive(0)? };
-            let fuel = if target == 1 { 0.0 } else { positive(1)? };
-            let per100 = if target == 2 { 0.0 } else { positive(2)? };
-            match target {
-                0 => fuel * 100.0 / per100,
-                1 => distance * per100 / 100.0,
-                2 => fuel * 100.0 / distance,
-                _ => return Err("This value is not valid.".to_string()),
-            }
+            crate::kernel::fuel(kind == FuelL100, target, distance, fuel, rate)
         }
     };
     let permits_zero = (kind == Mortgage && target == 1) || (kind == VehicleLease && target == 3);
