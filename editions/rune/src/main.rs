@@ -9,6 +9,7 @@ mod content_scale;
 mod forms;
 mod menu;
 mod platform;
+#[cfg(not(blood_rune))]
 #[path = "../../../src/platform/updates.rs"]
 mod updates;
 mod widgets;
@@ -217,13 +218,21 @@ fn color_scheme(theme: ThemeMode) -> ColorScheme {
     }
 }
 
+fn window_title(lang: Lang) -> &'static str {
+    if cfg!(blood_rune) {
+        lang.blood_rune_title()
+    } else {
+        lang.text().app_title
+    }
+}
+
 fn app(state: State, size: (f32, f32)) -> App<State> {
     let scheme = color_scheme(state.theme);
     AppSpec {
         min_size: Some(size),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::without_init(state.lang.text().app_title, size, view)
+        ..AppSpec::without_init(window_title(state.lang), size, view)
     }
     .with_state(state)
     .color_scheme(scheme)

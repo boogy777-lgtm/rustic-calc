@@ -35,7 +35,7 @@ impl State {
     }
 
     fn items(&self, index: usize) -> Vec<MenuItem> {
-        classic::menu_items(
+        let mut items = classic::menu_items(
             index,
             self.mode,
             self.lang,
@@ -43,7 +43,12 @@ impl State {
             self.history,
             self.grouping,
             self.can_paste,
-        )
+        );
+        // Experimental bundles have no compatible single-file update asset.
+        if cfg!(blood_rune) {
+            items.retain(|item| item.command != Command::CheckUpdates);
+        }
+        items
     }
 
     pub(super) fn command(&mut self, command: Command, tx: &mut Tx) {
@@ -53,7 +58,7 @@ impl State {
             Command::Mode(mode) => self.set_mode(mode, tx),
             Command::Language(lang) => {
                 self.lang = lang;
-                tx.set_title(lang.text().app_title);
+                tx.set_title(super::window_title(lang));
             }
             Command::Theme(theme) => {
                 self.theme = theme;
@@ -78,6 +83,9 @@ impl State {
             }
             Command::Help => self.panel = Panel::Help,
             Command::About => self.panel = Panel::About,
+            #[cfg(blood_rune)]
+            Command::CheckUpdates => {}
+            #[cfg(not(blood_rune))]
             Command::CheckUpdates => crate::updates::check(
                 crate::updates::Edition::Rune,
                 self.lang,
@@ -395,6 +403,7 @@ impl Ui {
                     root
                 };
             }
+            Panel::Help if cfg!(blood_rune) => (t.help_title, s.lang.blood_rune_help()),
             Panel::Help => (t.help_title, t.help_text),
             Panel::About => (t.about_title, t.about_text),
         };

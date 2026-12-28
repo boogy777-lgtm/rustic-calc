@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       build_editions:
-        description: Build and test all four Windows editions without publishing
+        description: Build all five Windows editions and measure their portable binaries
         type: boolean
         default: false
 
@@ -151,6 +151,58 @@ jobs:
             dist/editions*/ui/**/*.error
           if-no-files-found: warn
           retention-days: 14
+
+  blood:
+    name: Windows x64 / Blood + Rune
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || inputs.build_editions
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test the SVG generator
+        run: python scripts/test_edition_metrics.py
+      - name: Check committed measurement snapshot
+        run: python scripts/edition_metrics.py docs/editions.json docs/images/editions.svg --check
+      - name: Build native Blood, run parity tests and capture all modes
+        shell: pwsh
+        run: ./scripts/Build-BloodRune.ps1 -MeasureKernels
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: RusticCalc-BloodRune-windows-x64
+          path: dist/blood-rune/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: blood-rune-ui-evidence
+          path: artifacts/blood-rune/
+          retention-days: 14
+          if-no-files-found: warn
+
+  metrics:
+    name: Windows x64 / Compare five portable builds
+    needs: [editions, blood]
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-x64-editions
+          path: dist/editions
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: RusticCalc-BloodRune-windows-x64
+          path: dist/blood-rune
+      - name: Measure all five editions on one runner
+        run: python scripts/measure_editions.py dist/editions dist/blood-rune dist/metrics
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: RusticCalc-Metrics
+          path: dist/metrics/
+          if-no-files-found: error
 
   release:
     name: Publish immutable GitHub release

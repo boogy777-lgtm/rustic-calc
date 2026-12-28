@@ -724,6 +724,14 @@ name = "rustic-calc-app"
 version = "0.5.0"
 
 [[package]]
+name = "rustic-calc-blood-rune"
+version = "0.5.0"
+dependencies = [
+ "rune",
+ "windows-sys",
+]
+
+[[package]]
 name = "rustic-calc-rune"
 version = "0.5.0"
 dependencies = [

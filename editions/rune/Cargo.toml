@@ -33,3 +33,8 @@ lto = "thin"
 codegen-units = 4
 panic = "abort"
 strip = "symbols"
+
+[workspace]
+members = ["blood"]
+default-members = ["."]
+resolver = "3"

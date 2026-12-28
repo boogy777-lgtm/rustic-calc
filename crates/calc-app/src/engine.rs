@@ -6,6 +6,14 @@
 
 use std::fmt::Write;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Statistic {
+    Sum,
+    SumSquares,
+    Population,
+    Sample,
+}
+
 pub const PI: f64 = 3.1415926535897932384626433832795;
 
 /// Recovered display limit: the original shows 16 digits.  For values at or
@@ -80,30 +88,14 @@ impl Op {
     }
 
     fn apply(self, a: f64, b: f64) -> Result<f64, String> {
-        let result = match self {
-            Op::Add => a + b,
-            Op::Sub => a - b,
-            Op::Mul => a * b,
-            Op::Div => {
-                if b == 0.0 {
-                    return Err(divide_by_zero_message(a));
-                }
-                a / b
+        if b == 0.0 {
+            match self {
+                Op::Div | Op::Mod => return Err(divide_by_zero_message(a)),
+                Op::Root => return Err("Result is undefined".to_string()),
+                _ => {}
             }
-            Op::Pow => a.powf(b),
-            Op::Root => {
-                if b == 0.0 {
-                    return Err("Result is undefined".to_string());
-                }
-                a.powf(1.0 / b)
-            }
-            Op::Mod => {
-                if b == 0.0 {
-                    return Err(divide_by_zero_message(a));
-                }
-                a % b
-            }
-        };
+        }
+        let result = crate::kernel::binary(self, a, b);
         if result.is_nan() {
             return Err("Invalid input".to_string());
         }
@@ -958,63 +950,14 @@ impl ProgOp {
         let mask = prog_mask(word);
         let a = a & mask;
         let b = b & mask;
-        let result = match self {
-            ProgOp::Add => a.wrapping_add(b),
-            ProgOp::Sub => a.wrapping_sub(b),
-            ProgOp::Mul => a.wrapping_mul(b),
-            ProgOp::Div => {
-                if b == 0 {
-                    return Err("Cannot divide by zero".to_string());
-                }
-                a / b
-            }
-            ProgOp::Mod => {
-                if b == 0 {
-                    return Err("Cannot divide by zero".to_string());
-                }
-                a % b
-            }
-            ProgOp::And => a & b,
-            ProgOp::Or => a | b,
-            ProgOp::Xor => a ^ b,
-            ProgOp::Lsh => {
-                if b >= word as u64 {
-                    0
-                } else {
-                    a << b
-                }
-            }
-            ProgOp::Rsh => {
-                if b >= word as u64 {
-                    0
-                } else {
-                    a >> b
-                }
-            }
-            ProgOp::Rol => {
-                let bits = word as u32;
-                let shift = (b % bits as u64) as u32;
-                if shift == 0 {
-                    a
-                } else {
-                    ((a << shift) | (a >> (bits - shift))) & mask
-                }
-            }
-            ProgOp::Ror => {
-                let bits = word as u32;
-                let shift = (b % bits as u64) as u32;
-                if shift == 0 {
-                    a
-                } else {
-                    ((a >> shift) | (a << (bits - shift))) & mask
-                }
-            }
-        };
-        Ok(result & mask)
+        if b == 0 && matches!(self, ProgOp::Div | ProgOp::Mod) {
+            return Err("Cannot divide by zero".to_string());
+        }
+        crate::kernel::word(self, a, b, word).ok_or_else(|| "Invalid input".to_string())
     }
 }
 
-fn prog_mask(word: u8) -> u64 {
+pub(crate) fn prog_mask(word: u8) -> u64 {
     if word >= 64 {
         u64::MAX
     } else {
@@ -1758,7 +1701,7 @@ impl StatsState {
         if self.data.is_empty() {
             None
         } else {
-            Some(self.data.iter().sum())
+            crate::kernel::statistic(Statistic::Sum, &self.data)
         }
     }
 
@@ -1770,7 +1713,7 @@ impl StatsState {
         if self.data.is_empty() {
             None
         } else {
-            Some(self.data.iter().map(|v| v * v).sum())
+            crate::kernel::statistic(Statistic::SumSquares, &self.data)
         }
     }
 
@@ -1779,28 +1722,17 @@ impl StatsState {
     }
 
     pub fn std_dev_population(&self) -> Option<f64> {
-        let mean = self.mean()?;
-        let variance = self
-            .data
-            .iter()
-            .map(|v| (v - mean) * (v - mean))
-            .sum::<f64>()
-            / self.data.len() as f64;
-        Some(variance.sqrt())
+        if self.data.is_empty() {
+            return None;
+        }
+        crate::kernel::statistic(Statistic::Population, &self.data)
     }
 
     pub fn std_dev_sample(&self) -> Option<f64> {
         if self.data.len() < 2 {
             return None;
         }
-        let mean = self.mean()?;
-        let variance = self
-            .data
-            .iter()
-            .map(|v| (v - mean) * (v - mean))
-            .sum::<f64>()
-            / (self.data.len() - 1) as f64;
-        Some(variance.sqrt())
+        crate::kernel::statistic(Statistic::Sample, &self.data)
     }
 
     pub fn show(&mut self, label: &str, value: Option<f64>) {

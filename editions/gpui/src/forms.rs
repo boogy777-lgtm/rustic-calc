@@ -442,17 +442,15 @@ impl GpuiCalc {
                     p,
                     cx,
                 )
-                .mt(dp(GAP)),
+                .mt(dp(GAP))
+                .mb(dp(GAP_BLOCK)),
             )
-            .child(
-                self.render_input(
-                    InputTarget::Unit(UnitField::ConvertedValue),
-                    caption(UnitField::ConvertedValue, t.to),
-                    p,
-                    cx,
-                )
-                .mt(dp(GAP_BLOCK)),
-            )
+            .child(self.render_input(
+                InputTarget::Unit(UnitField::ConvertedValue),
+                caption(UnitField::ConvertedValue, t.to),
+                p,
+                cx,
+            ))
             .child(
                 self.combo(
                     Picker::To,

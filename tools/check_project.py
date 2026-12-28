@@ -96,6 +96,15 @@ def main():
         if f'editions/{name}' not in cargo.get('workspace', {}).get('exclude', []):
             errors.append(f'{name}: edition must stay outside the Win32 workspace.')
         check_edition(name, package['version'], errors)
+    rune = ROOT / 'editions/rune'
+    host = tomllib.loads((rune / 'Cargo.toml').read_text(encoding='utf-8'))
+    lab = tomllib.loads((rune / 'blood/Cargo.toml').read_text(encoding='utf-8'))
+    if (lab['package']['version'] != package['version'] or lab['package']['publish'] is not False
+            or host['workspace']['default-members'] != ['.']
+            or lab['bin'] != [{'name': 'RusticCalc-BloodRune', 'path': '../src/main.rs'}]
+            or lab['dependencies'] != {k: v for k, v in host['dependencies'].items() if k != 'rustic-calc-app'}
+            or any(lab.get(k) for k in ('target', 'build-dependencies', 'dev-dependencies', 'patch', 'replace'))):
+        errors.append('Blood + Rune must be opt-in and share the reviewed Rune frontend and dependencies.')
     config = (ROOT / '.cargo/config.toml').read_text(encoding='utf-8')
     if 'target-cpu=native' in config:
         errors.append('Distributed builds cannot use target-cpu=native.')

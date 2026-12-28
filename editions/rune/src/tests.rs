@@ -289,7 +289,10 @@ fn native_caption_uses_shared_title_and_tracks_theme_changes() {
         };
         let state = State::new(options, Date::new(2026, 12, 18).unwrap());
         let application = app(state, window_size(Mode::Standard, 1.0));
+        #[cfg(not(blood_rune))]
         assert_eq!(application.spec.title, Lang::En.text().app_title);
+        #[cfg(blood_rune)]
+        assert_eq!(application.spec.title, Lang::En.blood_rune_title());
         assert_eq!(application.color_scheme, expected);
     }
     let mut rt = start(Mode::Standard, 1.0);
@@ -556,4 +559,11 @@ fn rapid_reversal_starts_at_the_visible_width_and_manual_resize_overrides_it() {
     assert!(rt.core().host.window_frame.is_none());
     assert_eq!(rt.presented("calculator").unwrap().0[2], 800.0);
     assert!(rt.presented("degrees").is_none());
+}
+
+#[test]
+fn experimental_bundle_cannot_replace_itself_with_a_stable_rune_exe() {
+    let mut rt = start(Mode::Standard, 1.0);
+    rt.click("menu-4");
+    assert_eq!(rt.find("item-CheckUpdates").is_some(), !cfg!(blood_rune));
 }
