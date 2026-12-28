@@ -14,7 +14,23 @@ impl Default for Lang {
     }
 }
 
+macro_rules! calculator_help {
+    (Ru) => {
+        "Калькулятор\n\nЦифры и операторы; Enter или = — вычисление, Backspace — удаление, Esc — очистка.\nCtrl+1..4: обычный, инженерный, программист, статистика.\nCtrl+5/6: единицы и даты; Ctrl+7/8: ипотека и аренда; Ctrl+9/0: расход топлива.\nCtrl+U и Ctrl+E — альтернативные сочетания для единиц и дат.\nCtrl+G: WGS84 → МСК; F2 в этом режиме: параметры, ограничения, источники и лицензия.\nВ формах Tab перемещает фокус; в датах, таблицах и координатах Enter запускает вычисление.\nВ конвертере единиц редактируйте любое числовое поле; второе пересчитывается автоматически."
+    };
+    (En) => {
+        "Calculator\n\nDigits and operators; Enter or = evaluates, Backspace deletes, Esc clears.\nCtrl+1..4: standard, scientific, programmer, statistics.\nCtrl+5/6: units and dates; Ctrl+7/8: mortgage and lease; Ctrl+9/0: fuel economy.\nCtrl+U and Ctrl+E also open units and dates.\nCtrl+G: WGS84 → MSK; F2 in that mode shows parameters, limits, sources and license.\nTab moves focus; Enter calculates in dates, worksheets and coordinates.\nIn unit conversion, edit either numeric field; the other is calculated immediately."
+    };
+}
+
 impl Lang {
+    pub fn blood_rune_help(self) -> &'static str {
+        match self {
+            Self::Ru => concat!(calculator_help!(Ru), "\nЭкспериментальная сборка Blood + Rune. Храните EXE и rustic_blood.dll в одной папке."),
+            Self::En => concat!(calculator_help!(En), "\nExperimental Blood + Rune build. Keep the EXE and rustic_blood.dll together."),
+        }
+    }
+
     pub fn blood_rune_title(self) -> &'static str {
         match self {
             Self::Ru => "Rustic Calc · Blood + Rune (эксперимент)",
@@ -167,7 +183,7 @@ pub static RU: Text = Text {
     menu_about: "О программе",
     menu_updates: "Проверить обновления…",
     help_title: "Справка калькулятора",
-    help_text: "Калькулятор\n\nЦифры и операторы; Enter или = — вычисление, Backspace — удаление, Esc — очистка.\nCtrl+1..4: обычный, инженерный, программист, статистика.\nCtrl+5/6: единицы и даты; Ctrl+7/8: ипотека и аренда; Ctrl+9/0: расход топлива.\nCtrl+U и Ctrl+E — альтернативные сочетания для единиц и дат.\nCtrl+G: WGS84 → МСК; F2 в этом режиме: параметры, ограничения, источники и лицензия.\nВ формах Tab перемещает фокус; в датах, таблицах и координатах Enter запускает вычисление.\nВ конвертере единиц редактируйте любое числовое поле; второе пересчитывается автоматически.\nОбновления проверяются вручную в меню «Справка».",
+    help_text: concat!(calculator_help!(Ru), "\nОбновления проверяются вручную в меню «Справка»."),
     about_title: "О Rustic Calc",
     about_text: concat!(
         "Rustic Calc ",
@@ -268,7 +284,7 @@ pub static EN: Text = Text {
     menu_about: "About Calculator",
     menu_updates: "Check for updates…",
     help_title: "Calculator Help",
-    help_text: "Calculator\n\nDigits and operators; Enter or = evaluates, Backspace deletes, Esc clears.\nCtrl+1..4: standard, scientific, programmer, statistics.\nCtrl+5/6: units and dates; Ctrl+7/8: mortgage and lease; Ctrl+9/0: fuel economy.\nCtrl+U and Ctrl+E also open units and dates.\nCtrl+G: WGS84 → MSK; F2 in that mode shows parameters, limits, sources and license.\nTab moves focus; Enter calculates in dates, worksheets and coordinates.\nIn unit conversion, edit either numeric field; the other is calculated immediately.\nUse Help to check for updates manually.",
+    help_text: concat!(calculator_help!(En), "\nUse Help to check for updates manually."),
     about_title: "About Rustic Calc",
     about_text: concat!(
         "Rustic Calc ",

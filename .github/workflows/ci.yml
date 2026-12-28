@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       build_editions:
-        description: Build and test all four Windows editions without publishing
+        description: Build all five Windows editions and measure their portable binaries
         type: boolean
         default: false
 
@@ -162,9 +162,11 @@ jobs:
           persist-credentials: false
       - name: Test the SVG generator
         run: python scripts/test_edition_metrics.py
+      - name: Check committed measurement snapshot
+        run: python scripts/edition_metrics.py docs/editions.json docs/images/editions.svg --check
       - name: Build native Blood, run parity tests and capture all modes
         shell: pwsh
-        run: ./scripts/Build-BloodRune.ps1
+        run: ./scripts/Build-BloodRune.ps1 -MeasureKernels
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: RusticCalc-BloodRune-windows-x64

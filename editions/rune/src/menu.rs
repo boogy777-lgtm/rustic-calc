@@ -403,6 +403,7 @@ impl Ui {
                     root
                 };
             }
+            Panel::Help if cfg!(blood_rune) => (t.help_title, s.lang.blood_rune_help()),
             Panel::Help => (t.help_title, t.help_text),
             Panel::About => (t.about_title, t.about_text),
         };

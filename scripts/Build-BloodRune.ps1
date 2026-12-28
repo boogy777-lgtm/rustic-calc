@@ -3,7 +3,8 @@
 param(
     [string] $OutputDirectory = 'dist/blood-rune',
     [string] $TargetDirectory = 'target/editions/Rune',
-    [string] $ToolchainArchive
+    [string] $ToolchainArchive,
+    [switch] $MeasureKernels
 )
 
 Set-StrictMode -Version Latest
@@ -59,6 +60,10 @@ try {
         $buildArgs = @('--manifest-path', $manifest, '--locked', '--release', '--target', $target, '--target-dir', $cache)
         & cargo test @buildArgs
         if ($LASTEXITCODE) { throw 'Blood + Rune tests failed.' }
+        if ($MeasureKernels) {
+            & cargo test @buildArgs --lib timing::compare_kernels -- --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE) { throw 'Numerical benchmark failed.' }
+        }
         & "$PSScriptRoot/Build-Portable.ps1" -ManifestPath $manifest -BinaryName RusticCalc-BloodRune -TargetDirectory $cache
         Copy-Item -LiteralPath "$cache/$target/release/RusticCalc-BloodRune.exe","$lib/rustic_blood.dll" -Destination $stage
         & "$PSScriptRoot/Build-LicenseNotices.ps1" -Edition Rune -OutputPath "$stage/THIRD-PARTY-NOTICES-Rune.txt"

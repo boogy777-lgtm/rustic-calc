@@ -1,9 +1,13 @@
 """Synthetic fixtures for the README chart, independent of the Windows runner."""
 
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import edition_metrics as chart
+from measure_editions import measure
 
 
 class MetricsTests(unittest.TestCase):
@@ -45,6 +49,29 @@ class MetricsTests(unittest.TestCase):
         self.data['editions'].pop()
         with self.assertRaises(ValueError):
             chart.render(self.data)
+
+    def test_measurement_includes_dll_and_discards_warmups(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            programs = ['RusticCalc.exe', 'RusticCalc-Slint.exe', 'RusticCalc-GPUI.exe',
+                        'RusticCalc-Rune.exe', 'RusticCalc-BloodRune.exe']
+            for name in programs:
+                (folder / name).write_bytes(b'exe')
+            (folder / 'rustic_blood.dll').write_bytes(b'code')
+            with patch('measure_editions.capture', side_effect=range(1, 56)) as capture:
+                result = measure(folder, folder, 123)
+            runs = [call.args[0].name for call in capture.call_args_list]
+            self.assertEqual(runs[:5], programs)
+            for i in range(10):
+                shift = i % 5
+                self.assertEqual(runs[5+i*5:10+i*5], programs[shift:] + programs[:shift])
+            lab = result['editions'][-1]
+            self.assertEqual(lab['bytes'], 7)
+            self.assertEqual(min(t for r in result['editions'] for t in r['samples_ms']), 6)
+            self.assertEqual(chart.measurements(result)[1], 10)
+            lab['bytes'] = 3
+            with self.assertRaises(ValueError):
+                chart.render(result)
 
     def test_reject_untrusted_run_label(self):
         self.data['run_id'] = '123</text><script/>'

@@ -55,7 +55,8 @@ if __name__ == '__main__':
     parser.add_argument('standard', type=Path)
     parser.add_argument('experimental', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--run-id', default=os.environ.get('GITHUB_RUN_ID'), required='GITHUB_RUN_ID' not in os.environ)
+    parser.add_argument('--run-id', default=os.environ.get('GITHUB_RUN_ID'),
+                        required='GITHUB_RUN_ID' not in os.environ)
     args = parser.parse_args()
     data = measure(args.standard.resolve(), args.experimental.resolve(), args.run_id)
     args.out.mkdir(exist_ok=True, parents=True)

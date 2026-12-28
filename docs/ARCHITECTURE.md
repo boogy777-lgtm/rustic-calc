@@ -110,6 +110,16 @@ target size rounded to device pixels while the native resize is pending.
 Later layouts use the actual viewport, including manual resizing.
 Switches between equal-size forms keep the current window size.
 
+### Experimental Blood + Rune edition
+
+The opt-in `editions/rune/blood` package shares the Rune entry point, lockfile,
+release profile and dependency versions. The default workspace member remains
+the ordinary Rust edition. Both numerical builds compile the same
+[session modules](../crates/calc-app/src/shared.rs) with unsafe code forbidden.
+The default crate binds them to the Rust kernel. The experiment binds them to a
+separate C ABI adapter and an ahead-of-time compiled Blood DLL. Only its test
+target also links the Rust reference. See the [operation map and measurements](BLOOD_RUNE.md).
+
 ## State and lifetime
 
 Unit conversion keeps a single authoritative raw draft and its last-edited
